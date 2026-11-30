@@ -181,7 +181,7 @@ export function createUniqueBuilding(archetype, mats, seedVal) {
     });
   };
 
-  switch (archetype % 8) {
+  switch (archetype % 12) {
     case 0: {
       // 1. Rounded Courtyard Riad with curved archways, inner pool & palm
       const back = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.95, 12, 1, false, -Math.PI * 0.5, Math.PI), adobe);
@@ -313,7 +313,7 @@ export function createUniqueBuilding(archetype, mats, seedVal) {
       g.add(tower, dome, annex, carpet);
       break;
     }
-    default: {
+    case 7: {
       // 8. Circular Walled Garden Courtyard with Cypresses & White Felt Yurt
       const wall = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.1, 0.35, 14, 1, true), darkAdobe);
       wall.material = darkAdobe.clone();
@@ -331,6 +331,39 @@ export function createUniqueBuilding(archetype, mats, seedVal) {
       const cy2 = cy1.clone();
       cy2.position.set(0.6, 0.5, 0.42);
       g.add(wall, pavilion, roof, cy1, cy2);
+      break;
+    }
+    default: {
+      // Everyday mudbrick homes give the monumental buildings room to stand out.
+      const variety = archetype % 4;
+      const width = 1.26 + seeded(seedVal * 43) * 0.52;
+      const depth = 0.90 + seeded(seedVal * 53) * 0.45;
+      const height = 0.55 + variety * 0.12;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), variety % 2 === 0 ? adobe : darkAdobe);
+      body.position.y = height / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(width + 0.07, 0.09, depth + 0.07), darkAdobe);
+      roof.position.y = height;
+      roof.castShadow = true;
+      roof.receiveShadow = true;
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.35, 0.045), wood);
+      door.position.set(-width * 0.23, 0.177, depth / 2);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.053, 0.07), wood);
+      lintel.position.set(door.position.x, 0.36, depth / 2);
+
+      const vents = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.11, 0.026), wood, 3);
+      const ventMatrix = new THREE.Matrix4();
+      for (let i = 0; i < 3; i++) {
+        ventMatrix.makeTranslation(width * (0.05 + 0.17 * i), height * 0.72, depth / 2);
+        vents.setMatrixAt(i, ventMatrix);
+      }
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(width - 0.05, 0.10, 0.075), adobe);
+      parapet.position.set(0, height + 0.045, (variety % 2 === 0 ? -1 : 1) * (depth / 2 - 0.04));
+      parapet.castShadow = true;
+      g.add(body, roof, door, lintel, vents, parapet);
       break;
     }
   }

@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS city_world (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revision INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL
+);

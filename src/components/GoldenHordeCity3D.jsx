@@ -3,9 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { FilmPass } from 'three/examples/jsm/postprocessing/FilmPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   createAdobeWallTexture,
@@ -14,13 +13,20 @@ import {
   createUniqueBuilding
 } from './GoldenHordeArchitecture';
 import { loadNormalizedGlb, instantiateGlb } from './GlbModelLoader';
+import { createVolgaWaterMaterial, CinematicPostShader, createSkyDomeMaterial } from './GoldenHordeShaders';
+
+import { DAY_MS, estimateCityTime } from '../world/calendar';
+import { LOTS } from '../world/catalog';
+import { activeRoutine, planRoutine } from '../world/routine';
+import { createResidentCrowd } from './ResidentCrowd';
+import { createDevelopingCity, disposeGroup, makeDoorHouse, makeRouteHomes } from './DevelopingCity';
 
 export const CITIES_CONFIG = [
   {
     id: 'vault',
     title: 'THE VAULT',
     subtitle: 'RELEASES',
-    x: -14.5,
+    x: -18.0,
     z: -7.5,
     type: 'vault',
     direction: 'right'
@@ -84,16 +90,40 @@ function smoothstep(edge0, edge1, x) {
  */
 function getTerrainHeight(x, z) {
   const dist = Math.hypot(x, z);
-  if (dist < 26) return 0;
+  if (dist < 34) return 0;
 
   // Keep Volga river channel low all the way to the horizon
   const riverDist = Math.abs(x - getCanalX(z));
   const riverMask = smoothstep(3.8, 9.0, riverDist);
 
-  const blend = smoothstep(26, 44, dist) * riverMask;
+  const blend = smoothstep(34, 54, dist) * riverMask;
   const ridge1 = Math.pow(1 - Math.abs(Math.sin(x * 0.045 + z * 0.03)), 1.5) * 4.8;
   const ridge2 = Math.sin(x * 0.022 - z * 0.035) * 2.6;
   return (ridge1 + ridge2 - 0.8) * blend;
+}
+
+function getCanalHalfWidth(z) {
+  return 3.15 + 0.17 * Math.sin(z * 0.23) + 0.09 * Math.sin(z * 0.55);
+}
+
+function createCanalSurface() {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let z = -280; z <= 280; z++) {
+    const x = getCanalX(z);
+    const halfWidth = getCanalHalfWidth(z);
+    positions.push(x - halfWidth, 0.039, z, x + halfWidth, 0.039, z);
+    const along = (z + 280) / 560;
+    uvs.push(along, 0, along, 1);
+    const i = (z + 280) * 2;
+    if (i > 0) indices.push(i - 2, i, i - 1, i - 1, i, i + 1);
+  }
+  const surface = new THREE.BufferGeometry();
+  surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  surface.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  surface.setIndex(indices);
+  return surface;
 }
 
 /**
@@ -112,11 +142,11 @@ function createSkyTexture(isNight = false) {
     grad.addColorStop(0.55, '#17233d');
     grad.addColorStop(1.0, '#060812');
   } else {
-    grad.addColorStop(0.0, '#232030'); // Upper twilight zenith
-    grad.addColorStop(0.28, '#5a3d36'); // Mid dusk
-    grad.addColorStop(0.46, '#c87e42'); // Warm sunset band
-    grad.addColorStop(0.54, '#f0b668'); // Bright golden horizon
-    grad.addColorStop(1.0, '#5a3b22'); // Lower bounce
+    grad.addColorStop(0.0, '#2a3545'); // Natural slate-blue zenith
+    grad.addColorStop(0.3, '#636d78'); // Misty mid sky
+    grad.addColorStop(0.48, '#b5a898'); // Soft atmospheric horizon haze
+    grad.addColorStop(0.55, '#c9baa5'); // Pale warm horizon
+    grad.addColorStop(1.0, '#6e6052'); // Lower bounce
   }
 
   ctx.fillStyle = grad;
@@ -186,55 +216,56 @@ function createWaterNormalMap(maxAniso = 8) {
 }
 
 /**
- * Builds an arched stone bridge with piers, parapets, and glowing lanterns.
+ * Builds a high-arch stone bridge with wide central navigation span so ships sail cleanly underneath.
  */
 function createStoneBridge(x, z, angleY, stoneMat, darkStoneMat, emberMat) {
   const bridge = new THREE.Group();
   bridge.position.set(x, 0, z);
   bridge.rotation.y = angleY;
 
-  const length = 7.4;
-  const width = 1.9;
+  const spanLength = 5.4;
+  const width = 1.95;
+  const deckY = 1.48;
 
-  // Main arched deck
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(length, 0.24, width), stoneMat);
-  deck.position.y = 0.52;
+  // High central bridge span over the river channel
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLength, 0.24, width), stoneMat);
+  deck.position.y = deckY;
   deck.castShadow = true;
   deck.receiveShadow = true;
   bridge.add(deck);
 
-  // Ramps at both ends down to street level
+  // Sloped stone ramps connecting both banks up to the high arch
   [-1, 1].forEach((side) => {
-    const ramp = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.2, width), stoneMat);
-    ramp.position.set(side * (length / 2 + 0.72), 0.28, 0);
-    ramp.rotation.z = side * -0.26;
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.24, width), stoneMat);
+    ramp.position.set(side * (spanLength / 2 + 1.15), deckY * 0.52, 0);
+    ramp.rotation.z = side * -0.52;
     ramp.castShadow = true;
     ramp.receiveShadow = true;
     bridge.add(ramp);
   });
 
-  // Stone piers standing in the river
-  [-2.2, 0, 2.2].forEach((px) => {
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, width + 0.24), darkStoneMat);
-    pier.position.set(px, 0.22, 0);
+  // Stone piers flanking the wide central ship channel (never blocking the middle!)
+  [-2.55, 2.55].forEach((px) => {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.55, deckY, width + 0.24), darkStoneMat);
+    pier.position.set(px, deckY / 2, 0);
     pier.castShadow = true;
     bridge.add(pier);
   });
 
-  // Side parapets & bridge lanterns
+  // Side parapets & glowing lanterns along the high span
   [-width / 2 + 0.08, width / 2 - 0.08].forEach((pz) => {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.24, 0.14), darkStoneMat);
-    rail.position.set(0, 0.74, pz);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(spanLength, 0.24, 0.14), darkStoneMat);
+    rail.position.set(0, deckY + 0.22, pz);
     rail.castShadow = true;
     bridge.add(rail);
 
-    [-2.8, 0, 2.8].forEach((lx) => {
+    [-2.2, 0, 2.2].forEach((lx) => {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.36, 0.2), darkStoneMat);
-      post.position.set(lx, 0.88, pz);
+      post.position.set(lx, deckY + 0.36, pz);
       bridge.add(post);
 
       const orb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 6, 6), emberMat);
-      orb.position.set(lx, 1.1, pz);
+      orb.position.set(lx, deckY + 0.58, pz);
       bridge.add(orb);
     });
   });
@@ -436,6 +467,32 @@ function createDetailedPerson({ robeColor = 0x7c2920, hatColor = 0xe8dcc4, scale
 
   group.scale.setScalar(scale);
   return { group, legL, legR, armL, armR };
+}
+
+function addBuskerInstrument(player, instrument, wood, membrane) {
+  if (instrument === 'lute') {
+    const lute = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.083, 10, 8), wood);
+    body.scale.set(0.88, 1.22, 0.38);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.22, 0.028), wood);
+    neck.position.y = 0.15;
+    const strings = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.26, 0.004), membrane);
+    strings.position.set(0, 0.10, 0.018);
+    lute.add(body, neck, strings);
+    lute.position.set(0.03, 0.24, 0.107);
+    lute.rotation.z = 1.02;
+    player.add(lute);
+  } else if (instrument === 'drum') {
+    const frame = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.052, 14), [wood, membrane, membrane]);
+    frame.rotation.x = Math.PI * 0.39;
+    frame.position.set(-0.015, 0.25, 0.12);
+    player.add(frame);
+  } else {
+    const flute = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.29, 8), wood);
+    flute.rotation.z = 1.32;
+    flute.position.set(0.055, 0.39, 0.105);
+    player.add(flute);
+  }
 }
 
 /**
@@ -854,19 +911,19 @@ function createDog(scale = 0.22) {
 }
 
 export default function GoldenHordeCity3D({
-  isNight = false,
+  world,
   cursorNormRef,
   flyTarget = null,
   onCitiesProjected
 }) {
   const containerRef = useRef(null);
-  const isNightRef = useRef(isNight);
+  const worldRef = useRef(world);
   const flyTargetRef = useRef(flyTarget);
   const onCitiesProjectedRef = useRef(onCitiesProjected);
 
   useEffect(() => {
-    isNightRef.current = isNight;
-  }, [isNight]);
+    worldRef.current = world;
+  }, [world]);
 
   useEffect(() => {
     flyTargetRef.current = flyTarget;
@@ -883,27 +940,21 @@ export default function GoldenHordeCity3D({
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    // 1. Scene, Sky Dome, Sun & Atmospheric Horizon Fog
+    // 1. Scene, Sky Dome, Sun & Realistic Atmospheric Mist
     const scene = new THREE.Scene();
-    const dayFogColor = new THREE.Color(0xc9884c);
-    const nightFogColor = new THREE.Color(0x0b1222);
+    const dayFogColor = new THREE.Color(0xb5a898);
     scene.background = dayFogColor.clone();
-    scene.fog = new THREE.FogExp2(dayFogColor.getHex(), 0.0052);
+    scene.fog = new THREE.FogExp2(dayFogColor.getHex(), 0.0095);
 
     const daySkyTex = createSkyTexture(false);
-    const nightSkyTex = createSkyTexture(true);
-    const skyGeo = new THREE.SphereGeometry(230, 32, 20);
-    const skyMat = new THREE.MeshBasicMaterial({
-      map: isNightRef.current ? nightSkyTex : daySkyTex,
-      side: THREE.BackSide,
-      fog: false
-    });
+    const skyGeo = new THREE.SphereGeometry(320, 32, 20);
+    const skyMat = createSkyDomeMaterial();
     const skyDome = new THREE.Mesh(skyGeo, skyMat);
     scene.add(skyDome);
 
     // Visible Glowing Sun / Moon Disc + Halo in the Sky
     const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xffe9b0, fog: false });
-    const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(7.5, 20, 16), sunDiscMat);
+    const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(2.5, 20, 16), sunDiscMat);
     sunDisc.position.set(135, 36, -95);
     scene.add(sunDisc);
 
@@ -922,7 +973,7 @@ export default function GoldenHordeCity3D({
     scene.add(sunHalo);
 
     // 2. High-Altitude Aerial Camera over the Great Golden Horde Metropolis
-    const camera = new THREE.PerspectiveCamera(38, width / height, 1, 360);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 1, 460);
     const baseCamPos = new THREE.Vector3(0, 44, 24);
     const baseLookAt = new THREE.Vector3(0, 0, -0.5);
     camera.position.copy(baseCamPos);
@@ -959,43 +1010,39 @@ export default function GoldenHordeCity3D({
     scene.environmentIntensity = 0.65;
     pmremGenerator.dispose();
 
-    // 3b. Post-Processing Pipeline (RenderPass -> SSAOPass -> UnrealBloomPass -> FilmPass -> OutputPass)
+    // 3b. Post-Processing Pipeline (RenderPass -> UnrealBloomPass -> OutputPass -> CinematicPostShader)
     const composer = new EffectComposer(renderer);
     const renderPass = new RenderPass(scene, camera);
-    const ssaoPass = new SSAOPass(scene, camera, width, height);
-    ssaoPass.kernelRadius = 1.6;
-    ssaoPass.minDistance = 0.002;
-    ssaoPass.maxDistance = 0.12;
-    ssaoPass.output = SSAOPass.OUTPUT.Default;
 
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.3,  // subtle cinematic bloom strength
+      0.26, // subtle cinematic bloom strength
       0.55, // soft radius
       0.84  // high threshold so only sun, lanterns, fire & gold glints bloom
     );
-    const filmPass = new FilmPass(0.16, false);
+    const cinematicPass = new ShaderPass(CinematicPostShader);
+    cinematicPass.uniforms.uResolution.value.set(width, height);
     const outputPass = new OutputPass();
 
     composer.addPass(renderPass);
-    composer.addPass(ssaoPass);
     composer.addPass(bloomPass);
-    composer.addPass(filmPass);
     composer.addPass(outputPass);
+    composer.addPass(cinematicPass);
 
     // GLB Asset Pipeline: loads any .glb models listed in /models/manifest.json
     const glbMixers = [];
     let isDisposed = false;
 
-    // 3b. Dota-style Zoom (Scroll) + Mouse Pan (Left-drag) + Rotate (Right-drag)
+    // 3b. Dota-style Mouse Rotate (LMB) + Pan (RMB), Zoom disabled
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(baseLookAt);
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
     controls.enableZoom = true;
-    controls.zoomSpeed = 0.95;
-    controls.minDistance = 16;
-    controls.maxDistance = baseCamPos.distanceTo(baseLookAt);
+    const overviewDistance = baseCamPos.distanceTo(baseLookAt);
+    controls.minDistance = overviewDistance;
+    controls.maxDistance = overviewDistance * 2.35;
+    controls.zoomSpeed = 0.85;
     controls.minPolarAngle = 0.28;
     controls.maxPolarAngle = 1.18;
     controls.screenSpacePanning = false; // Pan parallel to ground plane (RTS / Dota feel)
@@ -1008,11 +1055,11 @@ export default function GoldenHordeCity3D({
     };
     controls.update();
 
-    // 4. Lighting (Low Golden-Hour Sun + Crisp 2048 Shadow Map)
-    const hemiLight = new THREE.HemisphereLight(0xffe4b5, 0x3b2412, 0.88);
+    // 4. Natural Daylight Sun & Cool Sky Hemisphere (no artificial yellow cast)
+    const hemiLight = new THREE.HemisphereLight(0xdbe6f2, 0x5c4938, 0.95);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffcf87, 2.9);
+    const sunLight = new THREE.DirectionalLight(0xfff0d8, 2.35);
     sunLight.position.set(36, 15, -18);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(4096, 4096);
@@ -1023,7 +1070,8 @@ export default function GoldenHordeCity3D({
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.bias = -0.0002;
+    sunLight.shadow.normalBias = 0.045;
     scene.add(sunLight);
 
     const rimLight = new THREE.DirectionalLight(0x8c633b, 0.45);
@@ -1070,14 +1118,14 @@ export default function GoldenHordeCity3D({
     const sandNormal = createDesertSandNormalMap(maxAniso);
     const stoneNormal = createStoneNormalMap(maxAniso);
 
-    const groundGeo = new THREE.PlaneGeometry(420, 420, 200, 200);
+    const groundGeo = new THREE.PlaneGeometry(640, 640, 220, 220);
     groundGeo.rotateX(-Math.PI / 2);
 
     const gPos = groundGeo.attributes.position;
     const gColors = new Float32Array(gPos.count * 3);
-    const citySandCol = new THREE.Color(0xc48e54);
-    const desertDuneCol = new THREE.Color(0xd69f60);
-    const riverMeadowCol = new THREE.Color(0x4c6b36);
+    const citySandCol = new THREE.Color(0xa88f70);
+    const desertDuneCol = new THREE.Color(0xbca07a);
+    const riverMeadowCol = new THREE.Color(0x4a6638);
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < gPos.count; i++) {
@@ -1087,7 +1135,7 @@ export default function GoldenHordeCity3D({
       gPos.setY(i, vy);
 
       const dist = Math.hypot(vx, vz);
-      const blend = smoothstep(24, 38, dist);
+      const blend = smoothstep(32, 48, dist);
       tmpCol.copy(citySandCol).lerp(desertDuneCol, blend);
 
       // Fertile green Volga river valley along both banks
@@ -1115,8 +1163,8 @@ export default function GoldenHordeCity3D({
     ground.receiveShadow = true;
     scene.add(ground);
 
-    // City Stone-Paved Basin (inner plaza ground, leaving green Volga valley visible!)
-    const cityPlazaGeo = new THREE.CircleGeometry(24.5, 64);
+    // City Stone-Paved Basin (expanded metropolis, leaving green Volga valley visible!)
+    const cityPlazaGeo = new THREE.CircleGeometry(32.5, 64);
     cityPlazaGeo.rotateX(-Math.PI / 2);
     const cityPlazaMat = new THREE.MeshStandardMaterial({
       color: 0xa87d4f,
@@ -1132,15 +1180,15 @@ export default function GoldenHordeCity3D({
     cityPlaza.receiveShadow = true;
     scene.add(cityPlaza);
 
-    // 6. Realistic Volga River extending all the way to the distant horizon
+    // 6. Realistic Volga River with Custom GLSL Fresnel & Wave Shader
     const waterNormal = createWaterNormalMap(maxAniso);
     const canalPoints = [];
-    for (let z = -180; z <= 180; z += 4) {
+    for (let z = -280; z <= 280; z += 5) {
       canalPoints.push(new THREE.Vector3(getCanalX(z), 0.02, z));
     }
     const canalCurve = new THREE.CatmullRomCurve3(canalPoints);
-    const canalGeo = new THREE.TubeGeometry(canalCurve, 140, 3.2, 10, false);
-    canalGeo.scale(1, 0.03, 1);
+    const canalGeo = createCanalSurface();
+    const volgaShaderMat = createVolgaWaterMaterial();
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0x154b54,
       normalMap: waterNormal,
@@ -1148,17 +1196,7 @@ export default function GoldenHordeCity3D({
       roughness: 0.09,
       metalness: 0.62
     });
-    const canalMesh = new THREE.Mesh(canalGeo, waterMat);
-    canalMesh.receiveShadow = true;
-    scene.add(canalMesh);
-
-    // Sandy/stone riverbanks along the Volga
-    const bankGeo = new THREE.TubeGeometry(canalCurve, 140, 3.7, 10, false);
-    bankGeo.scale(1, 0.022, 1);
-    const bankMesh = new THREE.Mesh(bankGeo, stoneMat);
-    bankMesh.position.y = -0.015;
-    bankMesh.receiveShadow = true;
-    scene.add(bankMesh);
+    scene.add(new THREE.Mesh(canalGeo, volgaShaderMat));
 
     // 3 Silk Road River Dhows gliding along the canal
     const boats = [0.15, 0.5, 0.82].map((t, idx) => {
@@ -1173,53 +1211,63 @@ export default function GoldenHordeCity3D({
       return { group: ship, progress: t, speed: 0.014 + idx * 0.003 };
     });
 
-    // 7. Paved Grand Avenues connecting City Gates & curving AROUND the Registan Fountain
+    // 7. Grand Central Avenues sculpted to echo the ZOLOTAYA ORDA (ZO) Dragon Emblem from above!
     const cityMap = Object.fromEntries(CITIES_CONFIG.map((c) => [c.id, c]));
     const customRoutes = [
-      // 0: Vault East Gate -> Citadel West Gate (via upper stone bridge)
+      // 0: Z Top Bar (Vault East Gate -> over upper bridge -> Citadel)
       [
-        new THREE.Vector3(-11.2, 0.04, -7.5),
-        new THREE.Vector3(-6.2, 0.04, -8.4),
-        new THREE.Vector3(-1.4, 0.04, -9.0)
+        new THREE.Vector3(-15.2, 0.04, -7.6),
+        new THREE.Vector3(-6.0, 0.04, -7.8),
+        new THREE.Vector3(4.5, 0.04, -8.0)
       ],
-      // 1: Citadel East Gate -> Rituals West Steps
+      // 1: Z Diagonal Spine (Citadel -> diagonally down-left across city -> lower-left)
       [
-        new THREE.Vector3(6.2, 0.04, -8.6),
-        new THREE.Vector3(10.5, 0.04, -4.2),
-        new THREE.Vector3(12.4, 0.04, 1.0)
+        new THREE.Vector3(4.5, 0.04, -8.0),
+        new THREE.Vector3(-2.5, 0.04, -1.6),
+        new THREE.Vector3(-12.5, 0.04, 5.8)
       ],
-      // 2: Rituals South-West Steps -> Nomads Bazaar East Edge
+      // 2: O Outer Dragon Curve (Citadel -> Rituals East -> Nomads South)
       [
-        new THREE.Vector3(12.6, 0.04, 2.4),
-        new THREE.Vector3(7.2, 0.04, 5.4),
-        new THREE.Vector3(2.2, 0.04, 6.8)
+        new THREE.Vector3(4.5, 0.04, -8.0),
+        new THREE.Vector3(13.2, 0.04, -4.4),
+        new THREE.Vector3(15.2, 0.04, 1.5),
+        new THREE.Vector3(10.8, 0.04, 8.0),
+        new THREE.Vector3(-0.5, 0.04, 8.2)
       ],
-      // 3: Nomads Bazaar West Edge -> Orda Radio Pier (via lower stone bridge)
+      // 3: O Lower Tail Sweep (Nomads -> over lower bridge -> Orda Radio Pier)
       [
-        new THREE.Vector3(-3.2, 0.04, 6.8),
-        new THREE.Vector3(-9.2, 0.04, 6.4),
+        new THREE.Vector3(-0.5, 0.04, 8.2),
+        new THREE.Vector3(-7.4, 0.04, 6.2),
         new THREE.Vector3(-14.2, 0.04, 6.4)
       ],
-      // 4: Orda Radio North Pier -> Vault South Gate
+      // 4: West Bank Promenade (Orda Radio -> Vault South Gate)
       [
-        new THREE.Vector3(-16.2, 0.04, 3.6),
-        new THREE.Vector3(-15.8, 0.04, -0.5),
-        new THREE.Vector3(-14.6, 0.04, -4.6)
+        new THREE.Vector3(-16.8, 0.04, 3.6),
+        new THREE.Vector3(-17.8, 0.04, -0.5),
+        new THREE.Vector3(-18.0, 0.04, -4.8)
       ],
-      // 5: Citadel South Gate -> AROUND Registan Fountain -> Nomads Bazaar North Edge
+      // 5: O Inner Dragon Spiral Curl around the Registan Fountain
       [
-        new THREE.Vector3(2.5, 0.04, -5.2),
-        new THREE.Vector3(-2.6, 0.04, -2.6),
-        new THREE.Vector3(-2.6, 0.04, 1.4),
-        new THREE.Vector3(-0.5, 0.04, 4.4)
+        new THREE.Vector3(4.5, 0.04, -5.2),
+        new THREE.Vector3(7.4, 0.04, -1.0),
+        new THREE.Vector3(4.8, 0.04, 3.2),
+        new THREE.Vector3(0.2, 0.04, 2.8),
+        new THREE.Vector3(-2.2, 0.04, -0.4)
       ]
     ];
 
+    const zoAvenueMat = new THREE.MeshStandardMaterial({
+      color: 0xc29e74,
+      normalMap: stoneNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.85
+    });
+
     const routeCurves = customRoutes.map((pts) => {
       const curve = new THREE.CatmullRomCurve3(pts);
-      const roadGeo = new THREE.TubeGeometry(curve, 44, 0.72, 6, false);
+      const roadGeo = new THREE.TubeGeometry(curve, 52, 0.84, 6, false);
       roadGeo.scale(1, 0.05, 1);
-      const roadMesh = new THREE.Mesh(roadGeo, stoneMat);
+      const roadMesh = new THREE.Mesh(roadGeo, zoAvenueMat);
       roadMesh.receiveShadow = true;
       scene.add(roadMesh);
 
@@ -1269,6 +1317,7 @@ export default function GoldenHordeCity3D({
       foliage: foliageMat
     };
 
+    const developingCity = createDevelopingCity(scene, buildingMats, getTerrainHeight);
     const lanternOrbGeo = new THREE.SphereGeometry(0.09, 6, 6);
     const lanternPositions = [];
     const dummy = new THREE.Object3D();
@@ -1400,67 +1449,193 @@ export default function GoldenHordeCity3D({
 
       // Wooden mooring dock jutting into the Volga
       if (rIdx % 2 === 1) {
-        const dock = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.9), woodMat);
-        dock.position.set(getCanalX(rz) - 2.9, 0.14, rz + 1.2);
-        dock.castShadow = true;
+        const dock = new THREE.Group();
+        const dockZ = rz + 1.2;
+        dock.position.set(getCanalX(dockZ) - getCanalHalfWidth(dockZ) - 0.15, 0, dockZ);
+        const plankGeo = new THREE.BoxGeometry(1.68, 0.065, 0.126);
+        for (let board = 0; board < 7; board++) {
+          const plank = new THREE.Mesh(plankGeo, board % 3 === 0 ? darkAdobeMat : woodMat);
+          plank.position.set(Math.sin(board * 19) * 0.035, 0.19, (board - 3) * 0.138);
+          plank.castShadow = true;
+          plank.receiveShadow = true;
+          dock.add(plank);
+        }
+        const postGeo = new THREE.CylinderGeometry(0.047, 0.059, 0.37, 6);
+        for (const x of [-0.65, 0.67]) {
+          for (const z of [-0.37, 0.37]) {
+            const post = new THREE.Mesh(postGeo, woodMat);
+            post.position.set(x, 0.18, z);
+            post.castShadow = true;
+            dock.add(post);
+          }
+        }
+        const cargo = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.26), woodMat);
+        cargo.position.set(-0.44, 0.33, 0.14);
+        cargo.rotation.y = 0.17;
+        cargo.castShadow = true;
+        dock.add(cargo);
         riverProps.add(dock);
       }
     });
+    // Keep the reed beds clear of bridges, docks and neighboring streets.
+    const reedSites = [];
+    const reedRoadSamples = routeCurves.flatMap(({ curve }) => curve.getPoints(30));
+    for (let patch = 0; patch < 105; patch++) {
+      const side = patch % 2 === 0 ? -1 : 1;
+      const centerZ = (seededRandom(2017 + patch) - 0.5) * 98;
+      for (let blade = 0; blade < 8; blade++) {
+        const seed = 3701 + patch * 8 + blade;
+        const z = centerZ + (seededRandom(seed) - 0.5) * 1.45;
+        const x = getCanalX(z) + side * (getCanalHalfWidth(z) + 0.12 + seededRandom(seed * 3) * 0.72);
+        if (side < 0 && (Math.abs(z + 1.3) < 0.7 || Math.abs(z - 15.7) < 0.7)) continue;
+        if (reedRoadSamples.some((point) => Math.hypot(x - point.x, z - point.z) < 1.55)) continue;
+        reedSites.push({ x, z, seed });
+      }
+    }
+    const reedGeo = new THREE.ConeGeometry(0.047, 1, 4);
+    reedGeo.translate(0, 0.48, 0);
+    const reedMat = new THREE.MeshStandardMaterial({ roughness: 1 });
+    const reeds = new THREE.InstancedMesh(reedGeo, reedMat, reedSites.length);
+    const reedTransform = new THREE.Object3D();
+    const reedColors = [0x51603c, 0x667047, 0x79734b, 0x94805c].map((color) => new THREE.Color(color));
+    reedSites.forEach(({ x, z, seed }, index) => {
+      reedTransform.position.set(x, getTerrainHeight(x, z) + 0.01, z);
+      reedTransform.rotation.set(0.12, seed, (seededRandom(seed * 5) - 0.5) * 0.6, 'YXZ');
+      reedTransform.scale.set(1, 0.21 + seededRandom(seed * 7) * 0.57, 1);
+      reedTransform.updateMatrix();
+      reeds.setMatrixAt(index, reedTransform.matrix);
+      reeds.setColorAt(index, reedColors[seed % reedColors.length]);
+    });
+    reeds.receiveShadow = true;
+    riverProps.add(reeds);
     scene.add(riverProps);
 
-    // Organic radial/spiral city placement (no rectangular rows or square city edges!)
+    // Organic radial/spiral city placement (expanded metropolis with small footpaths to every house!)
+    const routeHomes = makeRouteHomes(scene, routeCurves, buildingMats, (x, z) =>
+      Math.abs(x - getCanalX(z)) > 4.65
+      && Math.hypot(x - 1.2, z + 1.2) > 4.8
+      && CITIES_CONFIG.every((city) => Math.hypot(x - city.x, z - city.z) > (city.type === 'citadel' ? 4.7 : 3.5))
+      && LOTS.every((lot) => Math.hypot(x - lot.x, z - lot.z) > 2.4)
+    );
+    const musicSpots = [
+      { x: 2.9, z: 0.9, angle: -0.35, rug: stripeMatA },
+      { x: 2.0, z: 10.8, angle: 0.25, rug: stripeMatB },
+      { x: -19.3, z: 7.9, angle: -0.3, rug: stripeMatA }
+    ];
     const placedLots = [];
-    const totalCandidates = 340;
+    const totalCandidates = 680;
+    const roadSamplesAll = routeCurves.flatMap((rc) => rc.curve.getPoints(20));
+    const footpathMat = new THREE.MeshStandardMaterial({
+      color: 0x947452,
+      roughness: 0.94
+    });
+
     for (let idx = 0; idx < totalCandidates; idx++) {
       seed++;
       const angle = idx * 2.3999632 + (seededRandom(seed * 3) - 0.5) * 0.45;
-      const baseR = 2.8 + Math.sqrt(idx / totalCandidates) * 24.5;
-      // Organic wavy city perimeter (sprawls along roads & river, never a rectangle)
-      const organicEdge = 24.5 + Math.sin(angle * 3) * 2.6 + Math.cos(angle * 5) * 1.8;
+      const baseR = 2.8 + Math.sqrt(idx / totalCandidates) * 33.5;
+      const organicEdge = 33.2 + Math.sin(angle * 3) * 3.2 + Math.cos(angle * 5) * 2.2;
       if (baseR > organicEdge) continue;
 
-      const jx = Math.cos(angle) * baseR + (seededRandom(seed * 5) - 0.5) * 1.4;
-      const jz = Math.sin(angle) * (baseR * 0.72) + (seededRandom(seed * 7) - 0.5) * 1.4;
+      const jx = Math.cos(angle) * baseR + (seededRandom(seed * 5) - 0.5) * 1.3;
+      const jz = Math.sin(angle) * (baseR * 0.74) + (seededRandom(seed * 7) - 0.5) * 1.3;
 
-      // Skip Volga river water & banks
       if (Math.abs(jx - getCanalX(jz)) < 4.2) continue;
-      // Skip Central Registan Square
       if (Math.hypot(jx - 1.2, jz + 1.2) < 4.8) continue;
-      // Skip landmark plazas
+      if (musicSpots.some(({ x, z }) => Math.hypot(jx - x, jz - z) < 2.5)) continue;
       if (CITIES_CONFIG.some((c) => Math.hypot(jx - c.x, jz - c.z) < 4.5)) continue;
 
-      // Skip main avenues
       let onRoad = false;
-      for (let r = 0; r < routeCurves.length; r++) {
-        const pts = routeCurves[r].curve.getPoints(16);
-        if (pts.some((p) => Math.hypot(jx - p.x, jz - p.z) < 1.55)) {
+      let nearestRoadPt = roadSamplesAll[0];
+      let nearestDist = Infinity;
+      for (let s = 0; s < roadSamplesAll.length; s++) {
+        const p = roadSamplesAll[s];
+        const distToRoad = Math.hypot(jx - p.x, jz - p.z);
+        if (distToRoad < 1.48) {
           onRoad = true;
           break;
         }
+        if (distToRoad < nearestDist) {
+          nearestDist = distToRoad;
+          nearestRoadPt = p;
+        }
       }
       if (onRoad) {
-        if (seededRandom(seed * 11) > 0.65) {
+        if (seededRandom(seed * 11) > 0.62) {
           lanternPositions.push(new THREE.Vector3(jx + 0.9, 0.75, jz));
         }
         continue;
       }
 
-      // Minimum organic spacing so buildings don't overlap
-      if (placedLots.some((lot) => Math.hypot(jx - lot.x, jz - lot.z) < 2.25)) continue;
+      if (LOTS.some(({ x, z }) => Math.hypot(jx - x, jz - z) < 2.8)) continue;
+      if (routeHomes.houses.some(({ position }) => Math.hypot(jx - position.x, jz - position.z) < 2)) continue;
+      if (placedLots.some((lot) => Math.hypot(jx - lot.x, jz - lot.z) < 1.92)) continue;
       placedLots.push({ x: jx, z: jz });
 
       const building = createUniqueBuilding(seed, buildingMats, seed);
       building.position.set(jx, 0, jz);
       buildingGroup.add(building);
+
+      // Small cobblestone/packed-earth footpath connecting this house toward the nearest avenue
+      if (nearestRoadPt && nearestDist < 8.5) {
+        const targetX = jx + ((nearestRoadPt.x - jx) / nearestDist) * Math.min(nearestDist, 3.2);
+        const targetZ = jz + ((nearestRoadPt.z - jz) / nearestDist) * Math.min(nearestDist, 3.2);
+        const pathLen = Math.hypot(targetX - jx, targetZ - jz);
+        if (pathLen > 0.6) {
+          const pathMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(0.28, 0.025, pathLen),
+            footpathMat
+          );
+          pathMesh.position.set((jx + targetX) / 2, 0.02, (jz + targetZ) / 2);
+          pathMesh.rotation.y = Math.atan2(targetX - jx, targetZ - jz);
+          pathMesh.receiveShadow = true;
+          buildingGroup.add(pathMesh);
+        }
+      }
     }
     scene.add(buildingGroup);
 
-    // Collision obstacles (all buildings + major landmarks + Registan fountain) so citizens NEVER walk through walls
-    const buildingObstacles = [
-      ...placedLots.map((lot) => ({ x: lot.x, z: lot.z, r: 1.55 })),
-      { x: 1.2, z: -1.2, r: 1.65 }, // Registan fountain center
-      ...CITIES_CONFIG.map((c) => ({ x: c.x, z: c.z, r: c.type === 'citadel' ? 3.5 : 2.6 }))
-    ];
+    const buskers = musicSpots.map(({ x, z, angle, rug }, index) => {
+      const ensemble = new THREE.Group();
+      ensemble.position.set(x, index === 0 ? 0.13 : 0.045, z);
+      ensemble.rotation.y = angle;
+      const greenRoom = makeDoorHouse(buildingMats);
+      greenRoom.position.set(0, 0, -1.78);
+      ensemble.add(greenRoom);
+      scene.add(ensemble);
+
+      const carpet = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.022, 1.4), rug);
+      carpet.receiveShadow = true;
+      ensemble.add(carpet);
+      const lanterns = new THREE.Group();
+      for (const side of [-1, 1]) {
+        const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.07, 0.72, 6), woodMat);
+        stand.position.set(side * 1.2, 0.36, -0.52);
+        const wick = new THREE.Mesh(new THREE.SphereGeometry(0.073, 8, 6), emberMat);
+        wick.position.set(side * 1.2, 0.76, -0.52);
+        ensemble.add(stand);
+        lanterns.add(wick);
+      }
+      ensemble.add(lanterns);
+      const musicians = [
+        { x: -0.72, z: -0.04, turn: 0.26, color: 0x8a3c30, instrument: 'lute' },
+        { x: 0, z: -0.31, turn: 0, color: 0x315963, instrument: 'drum' },
+        { x: 0.72, z: -0.04, turn: -0.26, color: 0x705237, instrument: 'flute' }
+      ].map((part) => {
+        const musician = createDetailedPerson({
+          robeColor: part.color,
+          hatColor: 0xe3cfa8,
+          scale: 1.42,
+          headwear: 'tyubeteika'
+        });
+        musician.group.position.set(part.x, 0.025, part.z);
+        musician.group.rotation.y = part.turn;
+        addBuskerInstrument(musician.group, part.instrument, woodMat, feltMat);
+        ensemble.add(musician.group);
+        return { ...musician, instrument: part.instrument, seat: { x: part.x, z: part.z, turn: part.turn } };
+      });
+      return { lanterns, musicians };
+    });
 
     const lanternInst = new THREE.InstancedMesh(lanternOrbGeo, emberMat, Math.max(1, lanternPositions.length));
     lanternPositions.forEach((pos, i) => {
@@ -1474,6 +1649,8 @@ export default function GoldenHordeCity3D({
 
     // 9. Build the 5 Iconic Golden Horde Districts
     const animatedParts = [];
+    const marketVendors = [];
+    const marketGeometries = [];
     const districtLights = [];
 
     CITIES_CONFIG.forEach((city) => {
@@ -1585,6 +1762,14 @@ export default function GoldenHordeCity3D({
         g.add(shanyrak);
 
         const canopyMats = [stripeMatA, stripeMatB];
+        const jarProfile = [
+          [0.0, 0.0], [0.065, 0.0], [0.089, 0.05], [0.082, 0.11],
+          [0.043, 0.15], [0.047, 0.18], [0.031, 0.18], [0.030, 0.12]
+        ];
+        const jarGeo = new THREE.LatheGeometry(jarProfile.map(([x, y]) => new THREE.Vector2(x, y)), 10);
+        const sackGeo = new THREE.SphereGeometry(0.135, 8, 6);
+        const fabricGeo = new THREE.BoxGeometry(0.28, 0.038, 0.19);
+        marketGeometries.push(jarGeo, sackGeo, fabricGeo);
         [
           [-2.0, -1.2],
           [2.0, -1.1],
@@ -1621,10 +1806,41 @@ export default function GoldenHordeCity3D({
           counter.position.set(0, 0.14, 0.12);
           stallGroup.add(counter);
 
-          const jar = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 6), goldMat);
-          jar.position.set(-0.2, 0.33, 0.12);
-          stallGroup.add(jar);
+          if (i % 3 === 0) {
+            for (let jarIndex = 0; jarIndex < 3; jarIndex++) {
+              const jar = new THREE.Mesh(jarGeo, jarIndex % 2 === 0 ? adobeMat : darkAdobeMat);
+              jar.position.set((jarIndex - 1) * 0.22, 0.28, 0.12 + (jarIndex % 2) * 0.07);
+              jar.scale.setScalar(0.82 + jarIndex * 0.12);
+              stallGroup.add(jar);
+            }
+          } else if (i % 3 === 1) {
+            for (let bale = 0; bale < 4; bale++) {
+              const fabric = new THREE.Mesh(fabricGeo, canopyMats[bale % 2]);
+              fabric.position.set((bale % 2 - 0.5) * 0.29, 0.30 + Math.floor(bale / 2) * 0.039, 0.12);
+              fabric.rotation.y = (bale - 2) * 0.045;
+              stallGroup.add(fabric);
+            }
+          } else {
+            for (let sackIndex = 0; sackIndex < 3; sackIndex++) {
+              const sack = new THREE.Mesh(sackGeo, sackIndex % 2 === 0 ? feltMat : adobeMat);
+              sack.position.set((sackIndex - 1) * 0.22, 0.34, 0.12);
+              sack.scale.set(0.68, 0.65 + sackIndex * 0.11, 0.65);
+              stallGroup.add(sack);
+            }
+          }
 
+          if (i % 2 === 0) {
+            const vendor = createDetailedPerson({
+              robeColor: i % 4 === 0 ? 0x516468 : 0x624d37,
+              scale: 0.84,
+              headwear: i % 4 === 0 ? 'turban' : 'tyubeteika'
+            });
+            vendor.group.position.set(0, 0, -0.22);
+            const curtain = new THREE.Mesh(new THREE.BoxGeometry(0.87, 0.57, 0.025), canopyMats[i % 2]);
+            curtain.position.set(0, 0.35, -0.38);
+            stallGroup.add(curtain, vendor.group);
+            marketVendors.push(vendor);
+          }
           g.add(stallGroup);
         });
       } else if (city.type === 'rituals') {
@@ -1657,110 +1873,119 @@ export default function GoldenHordeCity3D({
       scene.add(g);
     });
 
-    // 10. Articulated Living Population: Strolling Townsfolk, Walking Couples & Playing Children
-    const robePalette = [0x7c2920, 0x1a5c63, 0x9e6f21, 0x264653, 0x6b2c3e];
-    const hatPalette = [0xe8dcc4, 0xd4af37, 0x8b261d, 0xf3e5ab];
+    const robeColors = [0x7c2920, 0x1a5c63, 0x9e6f21, 0x264653, 0x6b2c3e, 0x4b6b3c, 0xb88635];
+    const people = new Map();
+    const crowd = createResidentCrowd(scene, 300);
+    let roster = null;
+    let performerCount = 0;
+    let vendorCount = 0;
 
-    const headwearTypes = ['turban', 'tyubeteika', 'shawl'];
+    const syncPopulation = (citizens) => {
+      if (citizens === roster) return;
+      roster = citizens;
+      const adults = citizens.filter(({ role }) => role !== 'child' && role !== 'watch');
+      const performers = adults.filter(({ role }) => role === 'musician');
+      const extras = adults.filter(({ role }) => role === 'artisan' || role === 'keeper');
+      const performersAndGuests = [...performers, ...extras].slice(0, 9);
+      const vendors = adults.filter(({ role }) => role === 'trader').slice(0, marketVendors.length);
+      performerCount = performersAndGuests.length;
+      vendorCount = vendors.length;
+      const stationary = new Set([...performersAndGuests, ...vendors].map(({ id }) => id));
+      const walkers = citizens.filter(({ id }) => !stationary.has(id));
+      const ids = new Set(walkers.map(({ id }) => id));
 
-    // 42 articulated strolling townsfolk
-    const citizenCount = 42;
-    const citizenData = Array.from({ length: citizenCount }, (_, i) => {
-      const person = createDetailedPerson({
-        robeColor: robePalette[i % robePalette.length],
-        hatColor: hatPalette[i % hatPalette.length],
-        scale: 0.95 + (i % 3) * 0.06,
-        headwear: headwearTypes[i % headwearTypes.length]
-      });
-      scene.add(person.group);
-      return {
-        person,
-        mode: i < 24 ? 'road' : 'plaza',
-        routeIdx: i % routeCurves.length,
-        progress: seededRandom(i * 17),
-        speed: 0.015 + seededRandom(i * 23) * 0.016,
-        dir: i % 2 === 0 ? 1 : -1,
-        lateral: (seededRandom(i * 31) - 0.5) * 0.45,
-        cx: (seededRandom(i * 41) - 0.5) * 32,
-        cz: (seededRandom(i * 43) - 0.5) * 18,
-        rx: 1.5 + seededRandom(i * 47) * 2.4,
-        rz: 1.5 + seededRandom(i * 53) * 2.4
-      };
-    });
-
-    // 10 Articulated Walking Couples (20 people walking side-by-side)
-    const coupleCount = 10;
-    const coupleData = Array.from({ length: coupleCount }, (_, i) => {
-      const p1 = createDetailedPerson({
-        robeColor: 0x1a5c63,
-        hatColor: 0xe8dcc4,
-        scale: 1.02,
-        headwear: 'tyubeteika'
-      });
-      const p2 = createDetailedPerson({
-        robeColor: 0x8f1d1d,
-        hatColor: 0xf3e5ab,
-        scale: 0.94,
-        headwear: 'shawl'
-      });
-      scene.add(p1.group, p2.group);
-      return {
-        p1,
-        p2,
-        routeIdx: i % routeCurves.length,
-        progress: seededRandom(i * 61 + 5),
-        speed: 0.012 + seededRandom(i * 67) * 0.008,
-        dir: i % 2 === 0 ? 1 : -1
-      };
-    });
-
-    // 14 Articulated Playing Children
-    const childCount = 14;
-    const playZones = [
-      { x: 1.2, z: -1.2, r: 2.3 },
-      { x: -0.5, z: 7.0, r: 2.2 },
-      { x: -16.5, z: 6.5, r: 1.8 },
-      { x: 2.5, z: -9.0, r: 2.0 }
-    ];
-    const childData = Array.from({ length: childCount }, (_, i) => {
-      const zone = playZones[i % playZones.length];
-      const child = createDetailedPerson({
-        robeColor: i % 2 === 0 ? 0xd4a23a : 0x2a7a78,
-        hatColor: 0xf3e5ab,
-        scale: 0.66,
-        headwear: i % 2 === 0 ? 'tyubeteika' : 'hair'
-      });
-      scene.add(child.group);
-      return {
-        child,
-        cx: zone.x,
-        cz: zone.z,
-        radius: 1.1 + seededRandom(i * 71) * zone.r,
-        speed: 1.1 + seededRandom(i * 73) * 0.9,
-        phase: seededRandom(i * 79) * Math.PI * 2
-      };
-    });
-
-    // 11. Inter-District Silk Road Caravans
-    const caravans = [
-      { routeIdx: 0, startT: 0.2, speed: 0.026, dir: 1, count: 5 },
-      { routeIdx: 1, startT: 0.6, speed: 0.024, dir: 1, count: 5 },
-      { routeIdx: 3, startT: 0.35, speed: 0.025, dir: -1, count: 4 },
-      { routeIdx: 5, startT: 0.75, speed: 0.028, dir: 1, count: 5 }
-    ].map((cfg, cIdx) => {
-      const units = [];
-      for (let i = 0; i < cfg.count; i++) {
-        const unit = createCamel(
-          0.45,
-          i === 0 || i === cfg.count - 1,
-          i * 1.1 + cIdx * 2,
-          i === 0 || i === 2
-        );
-        scene.add(unit.group);
-        units.push(unit);
+      for (const id of people.keys()) {
+        if (!ids.has(id)) people.delete(id);
       }
-      return { ...cfg, progress: cfg.startT, units };
-    });
+      for (const person of walkers) {
+        const existing = people.get(person.id);
+        if (existing?.plan.role === person.role) continue;
+        const figure = crowd.figure({
+          color: robeColors[person.id % robeColors.length],
+          scale: person.role === 'child' ? 0.62 : 1.03,
+          child: person.role === 'child'
+        });
+        const plan = planRoutine(person);
+        const entrances = routeHomes.doors[plan.route];
+        const side = entrances[plan.side] ? plan.side : 1 - plan.side;
+        const door = entrances[side];
+        if (door) {
+          plan.home = door.progress;
+          plan.distance = Math.abs(plan.distance) * (side === 0 ? 1 : -1);
+        }
+        people.set(person.id, { plan, figure, door });
+      }
+    };
+
+    // Trade roads continue into the steppe, beyond the city and camera.
+    const approachGeometries = [];
+    function tradeRoad(points) {
+      const route = new THREE.CatmullRomCurve3(points.map(([x, z]) => new THREE.Vector3(x, 0, z)));
+      const pointsOnRoad = route.getPoints(55);
+      const vertices = [];
+      const indices = [];
+      pointsOnRoad.forEach((point, index) => {
+        const tangent = route.getTangent(index / (pointsOnRoad.length - 1));
+        for (const side of [-1, 1]) {
+          const x = point.x + side * tangent.z * 0.68;
+          const z = point.z - side * tangent.x * 0.68;
+          vertices.push(x, getTerrainHeight(x, z) + 0.045, z);
+        }
+        const i = index * 2;
+        if (index > 0) indices.push(i - 2, i, i - 1, i - 1, i, i + 1);
+      });
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+      geometry.setIndex(indices);
+      // Face the sky regardless of which bank the road begins on.
+      const normal = tangentForRoad().y;
+      if (normal < 0) {
+        for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+        geometry.setIndex(indices);
+      }
+      function tangentForRoad() {
+        const a = new THREE.Vector3().fromArray(vertices, 0);
+        const b = new THREE.Vector3().fromArray(vertices, 6);
+        const c = new THREE.Vector3().fromArray(vertices, 3);
+        return b.sub(a).cross(c.sub(a));
+      }
+      geometry.computeVertexNormals();
+      const road = new THREE.Mesh(geometry, footpathMat);
+      road.receiveShadow = true;
+      scene.add(road);
+      approachGeometries.push(geometry);
+      return route;
+    }
+
+    function joinTradeRoad(west, avenue, east) {
+      const pieces = new THREE.CurvePath();
+      pieces.add(tradeRoad(west));
+      pieces.add(routeCurves[avenue].curve);
+      pieces.add(tradeRoad(east));
+      return pieces;
+    }
+    const northTrade = joinTradeRoad(
+      [[-71, -19], [-39, -14], [-27, -10.5], [-15.2, -7.6]], 0,
+      [[4.5, -8], [8, -12.6], [15, -17.5], [41, -23], [72, -27]]
+    );
+    // The southern avenue runs from the east bank to the west bank.
+    const southTrade = joinTradeRoad(
+      [[69, 24], [42, 20.5], [24, 17], [8, 15.8], [-0.5, 8.2]], 3,
+      [[-14.2, 6.4], [-20, 10.8], [-28, 12.5], [-44, 18], [-68, 21]]
+    );
+    const caravans = [
+      { curve: northTrade, start: 0.06, duration: 0.71, direction: 1, count: 6 },
+      { curve: southTrade, start: 0.18, duration: 0.70, direction: 1, count: 5 },
+      { curve: northTrade, start: 0.29, duration: 0.63, direction: -1, count: 4 }
+    ].map((trip, groupIndex) => ({
+      ...trip,
+      units: Array.from({ length: trip.count }, (_, index) => {
+        const unit = createCamel(0.45, index === 0, index * 1.1 + groupIndex * 2);
+        unit.group.visible = false;
+        scene.add(unit.group);
+        return unit;
+      })
+    }));
 
     // 12. Soaring Steppe Eagles Circling the City
     const eagles = [
@@ -1883,21 +2108,11 @@ export default function GoldenHordeCity3D({
         }
 
         if (avail.has('ship.glb')) {
-          const shipAsset = await loadNormalizedGlb('/models/ship.glb', 1.85);
+          const shipAsset = await loadNormalizedGlb('/models/ship.glb', 1.12);
           if (shipAsset && !isDisposed) {
             boats.forEach((b) => {
               b.group.clear();
               b.group.add(instantiateGlb(shipAsset, glbMixers));
-            });
-          }
-        }
-
-        if (avail.has('person.glb')) {
-          const personAsset = await loadNormalizedGlb('/models/person.glb', 0.52);
-          if (personAsset && !isDisposed) {
-            citizenData.forEach((c) => {
-              c.person.group.clear();
-              c.person.group.add(instantiateGlb(personAsset, glbMixers));
             });
           }
         }
@@ -2001,43 +2216,173 @@ export default function GoldenHordeCity3D({
       })
       .catch(() => {});
 
-    // 14. Render & Animation Loop
-    const daySunColor = new THREE.Color(0xffcf87);
-    const nightMoonColor = new THREE.Color(0x708ec4);
-    const dayHemiSky = new THREE.Color(0xffe4b5);
-    const nightHemiSky = new THREE.Color(0x1f2d4d);
-    const dayHemiGround = new THREE.Color(0x3b2412);
-    const nightHemiGround = new THREE.Color(0x090a0f);
+    // 13b. Realistic Drifting Low Mist over Volga & Valley
+    const mistCount = 55;
+    const mistPositions = new Float32Array(mistCount * 3);
+    for (let i = 0; i < mistCount; i++) {
+      const mz = (Math.random() - 0.5) * 70;
+      mistPositions[i * 3] = getCanalX(mz) + (Math.random() - 0.5) * 28;
+      mistPositions[i * 3 + 1] = 0.6 + Math.random() * 1.4;
+      mistPositions[i * 3 + 2] = mz;
+    }
+    const mistGeo = new THREE.BufferGeometry();
+    mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPositions, 3));
+    const mistMat = new THREE.PointsMaterial({
+      size: 7.5,
+      map: particleTexture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      color: 0xe2ddd5
+    });
+    const mistPoints = new THREE.Points(mistGeo, mistMat);
+    scene.add(mistPoints);
 
-    let nightMix = isNightRef.current ? 1 : 0;
+    // 14. Render & Animation Loop with Continuous 4-Phase Cycle (Dawn -> Day -> Dusk -> Night)
+    const phaseKeyframes = [
+      {
+        t: 0.0,
+        name: 'dawn',
+        fog: new THREE.Color(0xc9b2a2),
+        sun: new THREE.Color(0xffd6b8),
+        sunInt: 2.0,
+        hemiSky: new THREE.Color(0xdbe4f0),
+        hemiGround: new THREE.Color(0x826d5c),
+        hemiInt: 1.05,
+        nightMix: 0.12,
+        fogDens: 0.0105,
+        mistOp: 0.2
+      },
+      {
+        t: 0.28,
+        name: 'day',
+        fog: new THREE.Color(0xb8c0c8),
+        sun: new THREE.Color(0xfff5e4),
+        sunInt: 2.45,
+        hemiSky: new THREE.Color(0xdce9f7),
+        hemiGround: new THREE.Color(0x8a7866),
+        hemiInt: 1.15,
+        nightMix: 0.0,
+        fogDens: 0.007,
+        mistOp: 0.08
+      },
+      {
+        t: 0.58,
+        name: 'dusk',
+        fog: new THREE.Color(0xb5896b),
+        sun: new THREE.Color(0xffb878),
+        sunInt: 2.15,
+        hemiSky: new THREE.Color(0xc8b2c4),
+        hemiGround: new THREE.Color(0x755a49),
+        hemiInt: 1.0,
+        nightMix: 0.3,
+        fogDens: 0.0095,
+        mistOp: 0.14
+      },
+      {
+        t: 0.82,
+        name: 'night',
+        fog: new THREE.Color(0x0b1222),
+        sun: new THREE.Color(0x7c9ad1),
+        sunInt: 0.85,
+        hemiSky: new THREE.Color(0x32466e),
+        hemiGround: new THREE.Color(0x1b2130),
+        hemiInt: 0.62,
+        nightMix: 1.0,
+        fogDens: 0.012,
+        mistOp: 0.08
+      }
+    ];
+
     let animId = null;
     const clock = new THREE.Clock();
     const projVec = new THREE.Vector3();
 
+    const samplePhase = (tVal) => {
+      const t = ((tVal % 1) + 1) % 1;
+      let a = phaseKeyframes[phaseKeyframes.length - 1];
+      let b = phaseKeyframes[0];
+      for (let i = 0; i < phaseKeyframes.length; i++) {
+        const curr = phaseKeyframes[i];
+        const next = phaseKeyframes[(i + 1) % phaseKeyframes.length];
+        const nextT = i === phaseKeyframes.length - 1 ? 1.0 : next.t;
+        if (t >= curr.t && t <= nextT) {
+          a = curr;
+          b = next;
+          const span = Math.max(0.001, nextT - curr.t);
+          const alpha = (t - curr.t) / span;
+          return { a, b, alpha, t };
+        }
+      }
+      return { a, b, alpha: 0, t };
+    };
+
     const animate = () => {
-      const dt = Math.min(clock.getDelta(), 0.05);
+      const frameSeconds = clock.getDelta();
+      const dt = Math.min(frameSeconds, 0.05);
       const elapsed = clock.elapsedTime;
       for (let m = 0; m < glbMixers.length; m++) {
         glbMixers[m].update(dt);
       }
 
-      const targetNight = isNightRef.current ? 1 : 0;
-      nightMix += (targetNight - nightMix) * Math.min(1, dt * 2.5);
+      const world = worldRef.current;
+      const dayTime = world ? Math.max(0, (estimateCityTime(world) - world.epoch) / DAY_MS) : 0;
+      const { a, b, alpha, t } = samplePhase(dayTime);
+      const nightMix = THREE.MathUtils.lerp(a.nightMix, b.nightMix, alpha);
+      if (world) {
+        developingCity.update(world.lots, world.project, dayTime);
+        syncPopulation(world.citizens);
+      }
 
-      skyMat.map = targetNight > 0.5 ? nightSkyTex : daySkyTex;
-      sunDiscMat.color.setHex(targetNight > 0.5 ? 0xdbe8ff : 0xffe9b0);
-      sunHaloMat.color.setHex(targetNight > 0.5 ? 0x6f8ec9 : 0xffb85c);
-      sunHaloMat.opacity = THREE.MathUtils.lerp(0.72, 0.42, nightMix);
-      scene.environmentIntensity = THREE.MathUtils.lerp(0.68, 0.25, nightMix);
-      bloomPass.strength = THREE.MathUtils.lerp(0.32, 0.55, nightMix);
+      // Arc sun / moon smoothly across the sky
+      const sunAngle = t * Math.PI * 2;
+      const sx = Math.cos(sunAngle) * 38;
+      const sy = Math.max(9, Math.sin(sunAngle) * 32 + 16);
+      const sz = -18 + Math.sin(sunAngle * 0.5) * 6;
+      sunLight.position.set(sx, sy, sz);
+      sunDisc.position.copy(sunLight.position).normalize().multiplyScalar(170);
+      sunHalo.position.copy(sunDisc.position);
+      volgaShaderMat.uniforms.uSunDir.value.copy(sunLight.position).normalize();
 
-      scene.background.copy(dayFogColor).lerp(nightFogColor, nightMix);
+      const zenithDay = new THREE.Color(0x2d3b4e);
+      const zenithDusk = new THREE.Color(0x3a2a38);
+      const zenithNight = new THREE.Color(0x040712);
+      const targetZenith = nightMix > 0.45
+        ? zenithDusk.clone().lerp(zenithNight, (nightMix - 0.45) / 0.55)
+        : zenithDay.clone().lerp(zenithDusk, nightMix / 0.45);
+
+      sunDiscMat.color.setHex(nightMix > 0.55 ? 0xdbe8ff : 0xfff0c8);
+      sunHaloMat.color.setHex(nightMix > 0.55 ? 0x6f8ec9 : 0xffc67d);
+      sunHaloMat.opacity = THREE.MathUtils.lerp(0.68, 0.42, nightMix);
+      scene.environmentIntensity = THREE.MathUtils.lerp(0.72, 0.25, nightMix);
+      bloomPass.strength = THREE.MathUtils.lerp(0.24, 0.52, nightMix);
+
+      volgaShaderMat.uniforms.uTime.value = elapsed;
+      volgaShaderMat.uniforms.uNightMix.value = nightMix;
+      cinematicPass.uniforms.uTime.value = elapsed;
+      cinematicPass.uniforms.uNightMix.value = nightMix;
+
+      scene.background.copy(a.fog).lerp(b.fog, alpha);
       scene.fog.color.copy(scene.background);
-      sunLight.color.copy(daySunColor).lerp(nightMoonColor, nightMix);
-      sunLight.intensity = THREE.MathUtils.lerp(2.9, 0.72, nightMix);
-      hemiLight.color.copy(dayHemiSky).lerp(nightHemiSky, nightMix);
-      hemiLight.groundColor.copy(dayHemiGround).lerp(nightHemiGround, nightMix);
-      hemiLight.intensity = THREE.MathUtils.lerp(0.88, 0.42, nightMix);
+      scene.fog.density = THREE.MathUtils.lerp(a.fogDens, b.fogDens, alpha);
+      volgaShaderMat.uniforms.uFogColor.value.copy(scene.fog.color);
+      volgaShaderMat.uniforms.uFogDensity.value = scene.fog.density;
+      skyMat.uniforms.uHorizonColor.value.copy(scene.fog.color);
+      skyMat.uniforms.uZenithColor.value.copy(targetZenith);
+      mistMat.opacity = THREE.MathUtils.lerp(a.mistOp, b.mistOp, alpha);
+
+      // Drift low river mist gently
+      const mPos = mistGeo.attributes.position.array;
+      for (let i = 0; i < mistCount; i++) {
+        mPos[i * 3 + 2] += dt * 0.45;
+        if (mPos[i * 3 + 2] > 35) mPos[i * 3 + 2] = -35;
+      }
+      mistGeo.attributes.position.needsUpdate = true;
+      sunLight.color.copy(a.sun).lerp(b.sun, alpha);
+      sunLight.intensity = THREE.MathUtils.lerp(a.sunInt, b.sunInt, alpha);
+      hemiLight.color.copy(a.hemiSky).lerp(b.hemiSky, alpha);
+      hemiLight.groundColor.copy(a.hemiGround).lerp(b.hemiGround, alpha);
+      hemiLight.intensity = THREE.MathUtils.lerp(a.hemiInt, b.hemiInt, alpha);
       rimLight.intensity = THREE.MathUtils.lerp(0.45, 0.2, nightMix);
 
       districtLights.forEach((dl, idx) => {
@@ -2057,115 +2402,128 @@ export default function GoldenHordeCity3D({
       boats.forEach((b, idx) => {
         b.progress = (b.progress + dt * b.speed) % 1;
         const pos = canalCurve.getPointAt(b.progress);
-        const ahead = canalCurve.getPointAt((b.progress + 0.01) % 1);
+        const tangent = canalCurve.getTangentAt(b.progress);
         b.group.position.set(pos.x, 0.08 + Math.sin(elapsed * 2.2 + idx) * 0.025, pos.z);
-        b.group.rotation.y = Math.atan2(ahead.x - pos.x, ahead.z - pos.z);
+        b.group.rotation.set(
+          Math.sin(elapsed * 1.4 + idx) * 0.025,
+          Math.atan2(tangent.x, tangent.z),
+          Math.sin(elapsed * 1.8 + idx) * 0.04,
+          'YXZ'
+        );
+        volgaShaderMat.uniforms.uBoats.value[idx].set(pos.x, pos.z, tangent.x, tangent.z);
       });
 
-      // 1. Articulated Strolling Townsfolk
-      citizenData.forEach((c, i) => {
-        let cx, cz, yaw = 0;
-        if (c.mode === 'road') {
-          c.progress = (c.progress + dt * c.speed * c.dir + 1) % 1;
-          const curve = routeCurves[c.routeIdx].curve;
-          const pos = curve.getPointAt(c.progress);
-          const ahead = curve.getPointAt(((c.progress + 0.01 * c.dir) % 1 + 1) % 1);
-          cx = pos.x + c.lateral;
-          cz = pos.z + c.lateral * 0.4;
-          yaw = Math.atan2(ahead.x - pos.x, ahead.z - pos.z);
-        } else {
-          const a = elapsed * (c.speed * 18) * c.dir + i;
-          cx = c.cx + Math.cos(a) * c.rx;
-          cz = c.cz + Math.sin(a * 0.8) * c.rz;
-          yaw = -a;
-          if (Math.abs(cx - getCanalX(cz)) < 3.6) {
-            cx = getCanalX(cz) + (cx > getCanalX(cz) ? 3.8 : -3.8);
+      buskers.forEach(({ lanterns, musicians }, index) => {
+        const startTime = 0.24 + index * 0.028;
+        const endTime = 0.69 - index * 0.025;
+        const playing = t >= startTime && t <= endTime;
+        lanterns.visible = playing || nightMix > 0.48;
+        const beat = elapsed * (7.2 + index * 0.8);
+        musicians.forEach((musician, slot) => {
+          const delay = slot * 0.009;
+          const leaving = t > endTime;
+          const entrance = THREE.MathUtils.clamp(Math.min(
+            (t - startTime + 0.048 - delay) / (0.048 - delay),
+            (endTime + 0.048 + delay - t) / (0.048 + delay)
+          ), 0, 1);
+          musician.group.visible = entrance > 0 && index * 3 + slot < performerCount;
+          if (!musician.group.visible) return;
+          const { seat } = musician;
+          const step = playing ? 0 : Math.sin(elapsed * 8 + slot) * 0.44;
+          const across = smoothstep(0.36, 1, entrance);
+          musician.group.position.set(seat.x * across, 0.025 + Math.abs(step) * 0.028,
+            THREE.MathUtils.lerp(-1.78, seat.z, entrance));
+          musician.group.rotation.y = playing ? seat.turn : Math.atan2(seat.x, seat.z + 1.78) + (leaving ? Math.PI : 0);
+          musician.legL.rotation.x = step;
+          musician.legR.rotation.x = -step;
+          if (!playing) {
+            musician.armL.rotation.set(-step, 0, 0);
+            musician.armR.rotation.set(step, 0, 0);
+            musician.group.rotation.z = 0;
+            return;
           }
-          // Push plaza/alley walkers out of every building & landmark wall so nobody walks through walls!
-          for (let o = 0; o < buildingObstacles.length; o++) {
-            const obs = buildingObstacles[o];
-            const dx = cx - obs.x;
-            const dz = cz - obs.z;
-            const dist = Math.hypot(dx, dz);
-            if (dist < obs.r && dist > 0.001) {
-              cx = obs.x + (dx / dist) * obs.r;
-              cz = obs.z + (dz / dist) * obs.r;
-            }
+          const stroke = Math.sin(beat);
+          if (musician.instrument === 'lute') {
+            musician.armL.rotation.set(-1.15, 0, 0.26);
+            musician.armR.rotation.set(-0.94 + stroke * 0.22, 0, -0.34);
+          } else if (musician.instrument === 'drum') {
+            musician.armL.rotation.set(-0.94 + stroke * 0.43, 0, 0.22);
+            musician.armR.rotation.set(-0.94 - stroke * 0.43, 0, -0.22);
+          } else {
+            musician.armL.rotation.set(-1.84, 0, 0.29);
+            musician.armR.rotation.set(-1.95 + stroke * 0.045, 0, -0.23);
           }
-        }
-        const onBridge = c.mode === 'road' && Math.abs(cx - getCanalX(cz)) < 3.4;
-        const baseY = onBridge ? 0.64 : 0.02;
-        const walk = elapsed * 8.5 + i;
-        c.person.group.position.set(cx, baseY + Math.abs(Math.sin(walk)) * 0.02, cz);
-        c.person.group.rotation.y = yaw;
-        const swing = Math.sin(walk) * 0.55;
-        c.person.legL.rotation.x = swing;
-        c.person.legR.rotation.x = -swing;
-        c.person.armL.rotation.x = -swing * 0.8;
-        c.person.armR.rotation.x = swing * 0.8;
-      });
-
-      // 2. Articulated Walking Couples (side-by-side)
-      coupleData.forEach((cp, i) => {
-        cp.progress = (cp.progress + dt * cp.speed * cp.dir + 1) % 1;
-        const curve = routeCurves[cp.routeIdx].curve;
-        const pos = curve.getPointAt(cp.progress);
-        const ahead = curve.getPointAt(((cp.progress + 0.01 * cp.dir) % 1 + 1) % 1);
-        const dirAngle = Math.atan2(ahead.x - pos.x, ahead.z - pos.z);
-        const perpX = Math.cos(dirAngle) * 0.16;
-        const perpZ = -Math.sin(dirAngle) * 0.16;
-
-        const onBridge = Math.abs(pos.x - getCanalX(pos.z)) < 3.4;
-        const baseY = onBridge ? 0.64 : 0.02;
-        const walk = elapsed * 7.2 + i;
-        const swing = Math.sin(walk) * 0.48;
-
-        [cp.p1, cp.p2].forEach((p, idx) => {
-          const side = idx === 0 ? -1 : 1;
-          p.group.position.set(pos.x + perpX * side, baseY + Math.abs(Math.sin(walk)) * 0.018, pos.z + perpZ * side);
-          p.group.rotation.y = dirAngle;
-          p.legL.rotation.x = swing;
-          p.legR.rotation.x = -swing;
-          p.armL.rotation.x = -swing * 0.7;
-          p.armR.rotation.x = swing * 0.7;
+          musician.group.rotation.z = Math.sin(beat * 0.24) * 0.055;
         });
       });
 
-      // 3. Articulated Playing Children running around fountain & bazaar
-      childData.forEach((ch) => {
-        const a = elapsed * ch.speed + ch.phase;
-        const x = ch.cx + Math.cos(a) * ch.radius + Math.sin(a * 2.3) * 0.35;
-        const z = ch.cz + Math.sin(a) * ch.radius + Math.cos(a * 1.9) * 0.35;
-        const run = elapsed * 14 + ch.phase;
-        ch.child.group.position.set(x, 0.02 + Math.abs(Math.sin(run)) * 0.04, z);
-        ch.child.group.rotation.y = -a;
-        const swing = Math.sin(run) * 0.7;
-        ch.child.legL.rotation.x = swing;
-        ch.child.legR.rotation.x = -swing;
-        ch.child.armL.rotation.x = -swing;
-        ch.child.armR.rotation.x = swing;
+      marketVendors.forEach((vendor, index) => {
+        const start = 0.17 + index * 0.023;
+        const close = 0.66 - index * 0.012;
+        const arrival = Math.min(smoothstep(start, start + 0.035, t), 1 - smoothstep(close, close + 0.036, t));
+        vendor.group.visible = index < vendorCount && arrival > 0;
+        if (!vendor.group.visible) return;
+        vendor.group.position.z = THREE.MathUtils.lerp(-0.52, -0.22, arrival);
+        const walking = arrival < 0.99;
+        const step = walking ? Math.sin(elapsed * 10 + index) * 0.34 : 0;
+        vendor.legL.rotation.x = step;
+        vendor.legR.rotation.x = -step;
+        const gesture = Math.pow(Math.max(0, Math.sin(elapsed * 0.63 + index * 1.7)), 4);
+        vendor.armR.rotation.x = -0.22 - gesture * 0.65;
+        vendor.armL.rotation.x = -0.1 + Math.sin(elapsed * 0.9 + index) * 0.04;
+        vendor.group.rotation.y = Math.sin(elapsed * 0.53 + index * 1.1) * 0.20;
       });
 
-      // Caravans along avenues
-      caravans.forEach((caravan) => {
-        caravan.progress = (caravan.progress + dt * caravan.speed * caravan.dir + 1) % 1;
-        const curve = routeCurves[caravan.routeIdx].curve;
-        caravan.units.forEach((unit, idx) => {
-          const u = ((caravan.progress - idx * 0.038 * caravan.dir) % 1 + 1) % 1;
-          const pos = curve.getPointAt(u);
-          const ahead = curve.getPointAt(((u + 0.015 * caravan.dir) % 1 + 1) % 1);
-          const walkCycle = elapsed * 4.5 + unit.phaseOffset;
-          const onBridge = Math.abs(pos.x - getCanalX(pos.z)) < 3.5;
-          const groundY = onBridge ? 0.64 : 0.06;
-          unit.group.position.set(pos.x, groundY + Math.abs(Math.sin(walkCycle)) * 0.03, pos.z);
-          unit.group.rotation.y = Math.atan2(ahead.x - pos.x, ahead.z - pos.z);
+      crowd.beginFrame();
+      for (const [id, { plan, figure, door }] of people) {
+        const routine = activeRoutine(plan, t, Math.floor(dayTime), world?.shortage);
+        if (!routine) continue;
+        const curve = routeCurves[plan.route].curve;
+        const position = curve.getPointAt(routine.progress);
+        const tangent = curve.getTangentAt(routine.progress);
+        const distanceToRiver = Math.abs(position.x - getCanalX(position.z));
+        const bridgeY = distanceToRiver < 4.5 ? 1.6 * (1 - smoothstep(2.6, 4.5, distanceToRiver)) : 0;
+        const stride = Math.sin(elapsed * 7.1 + id);
+        const step = routine.moving ? stride * 0.55 : 0;
+        const streetX = position.x + tangent.z * plan.lane;
+        const streetZ = position.z - tangent.x * plan.lane;
+        const doorway = door && routine.doorway < 1;
+        const x = doorway ? THREE.MathUtils.lerp(door.x, streetX, routine.doorway) : streetX;
+        const z = doorway ? THREE.MathUtils.lerp(door.z, streetZ, routine.doorway) : streetZ;
+        const returning = t > plan.ends;
+        const heading = doorway
+          ? Math.atan2(streetX - door.x, streetZ - door.z) + (returning ? Math.PI : 0)
+          : Math.atan2(tangent.x, tangent.z) + (routine.forward ? 0 : Math.PI);
+        figure.group.position.set(x, bridgeY + 0.035 + Math.abs(step) * 0.025, z);
+        figure.group.rotation.y = heading
+          + (routine.moving ? 0 : Math.sin(elapsed * 0.8 + id) * 0.35);
+        figure.legL.rotation.x = step;
+        figure.legR.rotation.x = -step;
+        figure.armL.rotation.x = routine.moving ? -step * 0.8 : -0.18 + stride * 0.03;
+        figure.armR.rotation.x = routine.moving ? step * 0.8 : -0.25 + Math.sin(elapsed * 1.8 + id) * 0.15;
+        crowd.add(figure);
+      }
+      crowd.endFrame();
+
+      // Each camel follows the same road from beyond one horizon to the other.
+      caravans.forEach(({ units, curve, start, duration, direction }) => {
+        units.forEach((unit, index) => {
+          const travel = (t - start - index * 0.009) / duration;
+          unit.group.visible = travel >= 0 && travel <= 1;
+          if (!unit.group.visible) return;
+          const u = direction === 1 ? travel : 1 - travel;
+          const pos = curve.getPoint(u);
+          const tangent = curve.getTangent(u);
+          const walkCycle = elapsed * 5.8 + unit.phaseOffset;
+          const riverDistance = Math.abs(pos.x - getCanalX(pos.z));
+          const groundY = getTerrainHeight(pos.x, pos.z)
+            + 1.6 * (1 - smoothstep(2.6, 4.5, riverDistance)) + 0.06;
+          unit.group.position.set(pos.x, groundY + Math.abs(Math.sin(walkCycle)) * 0.025, pos.z);
+          unit.group.rotation.y = Math.atan2(tangent.x * direction, tangent.z * direction);
           unit.legs.forEach((leg) => {
             leg.mesh.rotation.x = Math.sin(walkCycle + leg.phase) * 0.32;
           });
           unit.headPivot.rotation.x = Math.sin(walkCycle) * 0.06;
-          if (unit.lanternLight) {
-            unit.lanternLight.intensity = THREE.MathUtils.lerp(0.4, 3.8, nightMix);
-          }
         });
       });
 
@@ -2268,7 +2626,7 @@ export default function GoldenHordeCity3D({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       composer.setSize(w, h);
-      ssaoPass.setSize(w, h);
+      cinematicPass.uniforms.uResolution.value.set(w, h);
     };
     window.addEventListener('resize', handleResize);
 
@@ -2284,21 +2642,30 @@ export default function GoldenHordeCity3D({
       skyGeo.dispose();
       skyMat.dispose();
       daySkyTex.dispose();
-      nightSkyTex.dispose();
       sunHaloTex.dispose();
       stoneNormal.dispose();
       waterNormal.dispose();
+      volgaShaderMat.dispose();
       adobeWallTex.dispose();
       mosaicDomeTex.dispose();
       stripeTexA.dispose();
       stripeTexB.dispose();
       canalGeo.dispose();
-      bankGeo.dispose();
+      reeds.dispose();
+      reedGeo.dispose();
+      reedMat.dispose();
+      marketGeometries.forEach((geometry) => geometry.dispose());
       lanternOrbGeo.dispose();
       dustGeo.dispose();
       dustMat.dispose();
+      mistGeo.dispose();
+      mistMat.dispose();
       particleTexture.dispose();
       routeCurves.forEach(({ roadGeo }) => roadGeo.dispose());
+      developingCity.dispose();
+      approachGeometries.forEach((geometry) => geometry.dispose());
+      routeHomes.houses.forEach((house) => disposeGroup(house, Object.values(buildingMats)));
+      crowd.dispose();
       controls.dispose();
       composer.dispose();
       envRT.dispose();

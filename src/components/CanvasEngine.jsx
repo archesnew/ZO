@@ -2,7 +2,7 @@ import React, { useRef, useCallback } from 'react';
 import GoldenHordeCity3D, { CITIES_CONFIG } from './GoldenHordeCity3D';
 
 export default function CanvasEngine({
-  isNight = false,
+  world,
   onHotspotClick,
   onCursorMove,
   flyTarget = null
@@ -54,7 +54,7 @@ export default function CanvasEngine({
     >
       {/* 1. High-Altitude Three.js Living Golden Horde Metropolis */}
       <GoldenHordeCity3D
-        isNight={isNight}
+        world={world}
         cursorNormRef={cursorNormRef}
         flyTarget={flyTarget}
         onCitiesProjected={handleCitiesProjected}

@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Shared city save
+/.city-data/
+/.wrangler/
+/city-import.sql

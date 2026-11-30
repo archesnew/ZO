@@ -6,9 +6,11 @@ import Modals from './components/Modals';
 import PreloaderRitual from './components/PreloaderRitual';
 import { audioEngine } from './audio/AudioEngine';
 
+import { useCityWorld } from './world/useCityWorld';
+
 export default function App() {
   const [hasEntered, setHasEntered] = useState(false);
-  const [isNight, setIsNight] = useState(false);
+  const { world, offline } = useCityWorld();
   const [isAmbientActive, setIsAmbientActive] = useState(false);
   const [activeModal, setActiveModal] = useState(null);
   const [flyTarget, setFlyTarget] = useState(null);
@@ -26,11 +28,6 @@ export default function App() {
     setHasEntered(true);
     audioEngine.init();
     audioEngine.toggleAmbient(true);
-  }, []);
-
-  // Day / Night Switcher
-  const handleToggleNight = useCallback(() => {
-    setIsNight((prev) => !prev);
   }, []);
 
   // Ambient sound toggle
@@ -57,8 +54,7 @@ export default function App() {
     <main className="relative w-screen h-screen overflow-hidden bg-[#080706] text-[#E8E2D2]">
       {/* 1. Fullscreen Canvas Engine with Reveal-Only Glyphs & Watermark Crop */}
       <CanvasEngine
-        isNight={isNight}
-        isLiveActive={hasEntered}
+        world={world}
         onHotspotClick={handleOpenModal}
         onCursorMove={handleCursorMove}
         flyTarget={flyTarget}
@@ -66,8 +62,8 @@ export default function App() {
 
       {/* 2. Top Minimalist Header */}
       <Header
-        isNight={isNight}
-        onToggleNight={handleToggleNight}
+        world={world}
+        offline={offline}
         isAmbientActive={isAmbientActive}
         onToggleAmbient={handleToggleAmbient}
         onOpenModal={handleOpenModal}
