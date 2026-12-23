@@ -323,8 +323,7 @@ function createDesertSandNormalMap(maxAniso = 8) {
     for (let x = 0; x < size; x++) {
       const u = (x / size) * Math.PI * 2;
       const v = (y / size) * Math.PI * 2;
-      const warp = Math.sin(u * 2 + Math.cos(v * 2)) * 0.4;
-      const ripple = Math.sin(v * 22 + warp * 2.5) * 0.5 + 0.5;
+      const ripple = .03 * Math.sin(u*7+Math.sin(v*5)*3) * Math.cos(v*9+Math.sin(u*4)*4);
       height[y * size + x] = ripple * 0.8 + (seededRandom(x * 19 + y * 43) - 0.5) * 0.12;
     }
   }
@@ -1026,9 +1025,9 @@ export default function GoldenHordeCity3D({
     scene.add(sunHalo);
 
     // 2. High-Altitude Aerial Camera over the Great Golden Horde Metropolis
-    const camera = new THREE.PerspectiveCamera(38, width / height, 1, 460);
-    const baseCamPos = new THREE.Vector3(0, 44, 24);
-    const baseLookAt = new THREE.Vector3(0, 0, -0.5);
+    const camera = new THREE.PerspectiveCamera(42, width / height, .055, 460);
+    const baseCamPos = new THREE.Vector3(-18, 12.5, 23);
+    const baseLookAt = new THREE.Vector3(-3, 0, -0.5);
     camera.position.copy(baseCamPos);
     camera.lookAt(baseLookAt);
 
@@ -1093,12 +1092,12 @@ export default function GoldenHordeCity3D({
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
     controls.enableZoom = true;
-    const overviewDistance = baseCamPos.distanceTo(baseLookAt);
-    controls.minDistance = overviewDistance * 0.88;
-    controls.maxDistance = overviewDistance * 4;
+
+    controls.minDistance = 1.65;
+    controls.maxDistance = 200;
     controls.zoomSpeed = 0.85;
     controls.minPolarAngle = 0.28;
-    controls.maxPolarAngle = 1.18;
+    controls.maxPolarAngle = 1.39;
     controls.screenSpacePanning = false; // Pan parallel to ground plane (RTS / Dota feel)
     controls.panSpeed = 1.15;
     controls.rotateSpeed = 0.65;
@@ -1214,9 +1213,9 @@ export default function GoldenHordeCity3D({
 
     const gPos = groundGeo.attributes.position;
     const gColors = new Float32Array(gPos.count * 3);
-    const citySandCol = new THREE.Color(0xa88f70);
-    const desertDuneCol = new THREE.Color(0xbca07a);
-    const riverMeadowCol = new THREE.Color(0x4a6638);
+    const citySandCol = new THREE.Color(0xb59a71);
+    const desertDuneCol = new THREE.Color(0x928853);
+    const riverMeadowCol = new THREE.Color(0x536137);
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < gPos.count; i++) {
@@ -1236,6 +1235,9 @@ export default function GoldenHordeCity3D({
         tmpCol.lerp(riverMeadowCol, meadowFactor);
       }
 
+      const grass = .5+.21*Math.sin(vx*.43+Math.cos(vz*.37)*2)+.18*Math.sin(vz*.61+vx*.25)+.11*Math.cos(vz*1.7-vx*.9);
+      tmpCol.lerp(riverMeadowCol,grass*(.43+.32*blend));
+      tmpCol.multiplyScalar(.84+.23*seededRandom(i+22));
       gColors[i * 3] = tmpCol.r;
       gColors[i * 3 + 1] = tmpCol.g;
       gColors[i * 3 + 2] = tmpCol.b;
@@ -1259,7 +1261,7 @@ export default function GoldenHordeCity3D({
     const groundMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       normalMap: sandNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.23, 0.23),
       roughness: 0.92,
       metalness: 0.02
     });
@@ -1802,8 +1804,19 @@ export default function GoldenHordeCity3D({
 
     // Volga Riverfront Parks, Lush Leafy Trees, Cypresses & Wooden Mooring Docks
     const riverProps = new THREE.Group();
-    const lushLeafMat = new THREE.MeshStandardMaterial({ color: 0x3b6928, roughness: 0.84 });
-    const willowLeafMat = new THREE.MeshStandardMaterial({ color: 0x527d34, roughness: 0.86 });
+    function canopy(radius,seed){
+      const shape = new THREE.IcosahedronGeometry(radius,3);
+      const p=shape.attributes.position;
+      for(let j=0;j<p.count;j++){
+        const x=p.getX(j),y=p.getY(j),z=p.getZ(j);
+        const k=1+.22*Math.sin(13*x+seed)*Math.cos(14*z+6*y)+.12*Math.cos(23*y+11*x);
+        p.setXYZ(j,k*x,k*y*1.35,k*z*.89);
+      }
+      shape.computeVertexNormals();
+      return shape;
+    }
+    const lushLeafMat = new THREE.MeshStandardMaterial({ color: 0x455524, roughness: 0.84 });
+    const willowLeafMat = new THREE.MeshStandardMaterial({ color: 0x697139, roughness: 0.86 });
     const lawnMat = new THREE.MeshStandardMaterial({ color: 0x456b32, roughness: 0.92 });
 
     // 3 Landscaped City Parks & Royal Gardens
@@ -1829,7 +1842,7 @@ export default function GoldenHordeCity3D({
         riverProps.add(trunk);
 
         if (t % 2 === 0) {
-          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45, 1), t % 4 === 0 ? willowLeafMat : lushLeafMat);
+          const crown = new THREE.Mesh(canopy(.53,t), t % 4 === 0 ? willowLeafMat : lushLeafMat);
           crown.scale.set(1.1, 0.9, 1.1);
           crown.position.set(tx, 1.05, tz);
           crown.castShadow = true;
@@ -1859,7 +1872,7 @@ export default function GoldenHordeCity3D({
         riverProps.add(trunk);
 
         const crown = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(0.42 + seededRandom(rz * 19 + sIdx) * 0.18, 1),
+          canopy(.56+seededRandom(rz*19+sIdx)*.24,rz),
           (Math.abs(Math.round(rz)) + sIdx) % 2 === 0 ? willowLeafMat : lushLeafMat
         );
         crown.position.set(rx, treeH + 0.25, rz);
@@ -2362,7 +2375,7 @@ export default function GoldenHordeCity3D({
       return worker;
     });
     const people = new Map();
-    const crowd = createResidentCrowd(scene, 300);
+    const crowd = createResidentCrowd(scene, 300, camera);
     let roster = null;
     let performerCount = 0;
     let vendorCount = 0;
@@ -3074,7 +3087,7 @@ export default function GoldenHordeCity3D({
       scene.background.copy(a.fog).lerp(b.fog, alpha);
       scene.fog.color.copy(scene.background);
       const narrowView = 1 - smoothstep(0.70, 1.06, camera.aspect);
-      const fogScale = THREE.MathUtils.lerp(0.37, 0.22, narrowView);
+      const fogScale = THREE.MathUtils.lerp(0.60, 0.42, narrowView);
       scene.fog.density = THREE.MathUtils.lerp(a.fogDens, b.fogDens, alpha) * fogScale;
       volgaShaderMat.uniforms.uFogColor.value.copy(scene.fog.color);
       volgaShaderMat.uniforms.uFogDensity.value = scene.fog.density;

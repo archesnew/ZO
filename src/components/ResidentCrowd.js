@@ -1,13 +1,14 @@
+import { portrait } from './OrdaDetails.js';
 import * as THREE from 'three';
 
-export function createResidentCrowd(scene, capacity) {
+export function createResidentCrowd(scene, capacity, camera) {
   const material = new THREE.MeshStandardMaterial({ roughness: 0.86 });
   const armGeo = new THREE.CylinderGeometry(0.022, 0.017, 0.17, 5).translate(0, -0.085, 0);
   const legGeo = new THREE.CylinderGeometry(0.023, 0.020, 0.18, 5).translate(0, -0.09, 0);
   const geometries = [
     new THREE.CylinderGeometry(0.069, 0.090, 0.23, 7),
-    new THREE.SphereGeometry(0.054, 7, 5),
-    new THREE.SphereGeometry(0.060, 7, 5),
+    new THREE.SphereGeometry(0.054, 12, 9),
+    new THREE.SphereGeometry(0.060, 12, 7),
     armGeo, armGeo, legGeo, legGeo, new THREE.CylinderGeometry(0.053,0.079,0.15,7), new THREE.BoxGeometry(0.016,0.36,0.017).translate(0,-0.15,0), new THREE.BoxGeometry(0.093,0.024,0.063).translate(0,-0.324,0.016)
   ];
   let parts = geometries.map((geometry) => {
@@ -19,6 +20,10 @@ export function createResidentCrowd(scene, capacity) {
     scene.add(mesh);
     return mesh;
   });
+
+  const details = new THREE.InstancedMesh(portrait(),new THREE.MeshStandardMaterial({vertexColors:true}),128);
+  details.frustumCulled=false;
+  if(camera) scene.add(details);
   let visible = 0;
 
   function grow(required) {
@@ -71,11 +76,14 @@ export function createResidentCrowd(scene, capacity) {
 
   return {
     figure,
-    beginFrame() { visible = 0; },
+    beginFrame() { details.count=0; visible = 0; },
     add(figure) {
       grow(visible+1);
       figure.hoe.scale.setScalar(figure.hoe.visible ? 1 : 0);
       figure.group.updateMatrixWorld();
+      if(camera && details.count<128 && camera.position.distanceToSquared(figure.group.position)<100) {
+        details.setMatrixAt(details.count++,figure.group.matrixWorld);
+      }
       parts.forEach((mesh, index) => {
         mesh.setMatrixAt(visible, figure.joints[index].matrixWorld);
         mesh.setColorAt(visible, figure.shades[index]);
@@ -83,6 +91,7 @@ export function createResidentCrowd(scene, capacity) {
       visible++;
     },
     endFrame() {
+      if(details.count) details.instanceMatrix.needsUpdate=true;
       parts.forEach((mesh) => {
         mesh.count = visible;
         if (visible === 0) return;
@@ -91,6 +100,7 @@ export function createResidentCrowd(scene, capacity) {
       });
     },
     dispose() {
+      scene.remove(details); details.geometry.dispose(); details.material.dispose(); details.dispose();
       parts.forEach((mesh) => {
         scene.remove(mesh);
         mesh.dispose();

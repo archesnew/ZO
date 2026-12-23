@@ -89,8 +89,8 @@ export function createVolgaWaterMaterial() {
       }
 
       void main() {
-        vec2 flow1 = vWorldPos.xz * 0.55 + vec2(0.0, -uTime * 0.45);
-        vec2 flow2 = vWorldPos.xz * 1.15 + vec2(uTime * 0.12, -uTime * 0.72);
+        vec2 flow1 = vWorldPos.xz * vec2(2.4,8.0) + vec2(0.0, -uTime * 0.45);
+        vec2 flow2 = vWorldPos.xz * vec2(5.5,14.0) + vec2(uTime * 0.12, -uTime * 0.72);
 
         float n1 = noise(flow1);
         float n2 = noise(flow2);
@@ -106,9 +106,9 @@ export function createVolgaWaterMaterial() {
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
 
         // Deep river water vs sunlit sky reflection
-        vec3 dayDeep = vec3(0.05, 0.21, 0.25);
-        vec3 dayShallow = vec3(0.11, 0.32, 0.34);
-        vec3 daySky = vec3(0.68, 0.72, 0.76);
+        vec3 dayDeep = vec3(0.013, 0.066, 0.075);
+        vec3 dayShallow = vec3(0.065, 0.125, 0.085);
+        vec3 daySky = vec3(0.41, 0.48, 0.51);
 
         vec3 nightDeep = vec3(0.02, 0.06, 0.11);
         vec3 nightShallow = vec3(0.04, 0.12, 0.19);
@@ -123,13 +123,13 @@ export function createVolgaWaterMaterial() {
         float shore = smoothstep(0.62, 0.96, edgeDist);
         vec3 baseWater = mix(deepCol, shallowCol, shore * 0.75 + wave * 0.2);
 
-        vec3 col = mix(baseWater, skyCol, clamp(fresnel * 0.78, 0.0, 0.85));
+        vec3 col = mix(baseWater, skyCol, clamp(fresnel * 0.42, 0.0, 0.85));
 
         // Solar / Lunar specular sparkle
         vec3 H = normalize(uSunDir + V);
         float spec = pow(max(dot(N, H), 0.0), 96.0);
         vec3 specCol = mix(vec3(1.0, 0.84, 0.52), vec3(0.65, 0.78, 1.0), uNightMix);
-        col += specCol * spec * 1.45;
+        col += specCol * spec * 0.68;
 
         // Broken ripples along the banks and foam trailing behind each hull.
         float foam = smoothstep(0.88, 0.99, edgeDist) * smoothstep(0.30, 0.83, wave) * 0.22;
@@ -209,7 +209,7 @@ export const CinematicPostShader = {
       col *= clamp(vig, 0.76, 1.0);
 
       // Micro film grain
-      float grain = (rand(vUv + fract(uTime)) - 0.5) * 0.025;
+      float grain = (rand(vUv + fract(uTime)) - 0.5) * 0.008;
       col += grain;
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);

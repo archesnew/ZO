@@ -1,3 +1,5 @@
+import { facade } from './OrdaDetails.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as THREE from 'three';
 import { plotAt, LOTS, districtBlock, FOUNDING_HOMES, PLOTS_PER_BLOCK } from '../world/catalog.js';
 import { createUniqueBuilding } from './GoldenHordeArchitecture.js';
@@ -10,7 +12,8 @@ export function disposeGroup(group, keepMaterials = []) {
   const materials = new Set();
   group.traverse((child) => {
     if (child.isInstancedMesh) child.dispose();
-    if (child.geometry) geometries.add(child.geometry);
+    if (child.geometry && !child.userData.sharedCourt) geometries.add(child.geometry);
+    if (child.userData.sharedCourt) return;
     if (child.material) {
       for (const material of [child.material].flat()) {
         if (!keepMaterials.includes(material)) materials.add(material);
@@ -255,7 +258,9 @@ export function createDevelopingCity(scene, materials, surfaceHeight, parkEntran
 
       const trees = [];
       const door = lot.kind === 'house' ? findEntrance(x, z, index) : null;
-      const house = door ? makeDoorHouse(finish, index % 5 === 1 || index % 7 === 3)
+      const tent = !lot.estate && (lot.floors ?? 1) === 1 && lot.status !== 'upgrade' && (index % 5 === 1 || index % 7 === 3);
+      const completedHome = lot.status === 'ready' && !lot.estate && (lot.floors ?? 1) === 1;
+      const house = door ? makeDoorHouse(finish, tent, completedHome ? index : null)
         : openPark ? createPark(materials, parkEntrances.get(index)?.angle ?? 0, trees)
         : lot.kind === 'well' ? createWell(materials)
           : lot.kind === 'caravanserai' ? createCaravanserai(materials)
@@ -381,7 +386,31 @@ export function createDevelopingCity(scene, materials, surfaceHeight, parkEntran
 }
 
 // Each doorway opens onto a short lane so figures can disappear behind a real wall.
-export function makeDoorHouse(materials, tent = false) {
+const facadeTemplate = facade();
+let courts;
+function courtyard(house, materials, variant) {
+  const original = house.children.slice();
+  courts ??= new GLTFLoader().loadAsync('/models/orda-courts.glb').then(({scene})=>{
+    const surface = new THREE.MeshStandardMaterial({vertexColors:true,roughness:.94});
+    return [0,1,2].map(i=>{
+      const geometry=scene.getObjectByName('Courtyard'+i).geometry;
+      const mesh=new THREE.Mesh(geometry,surface);
+      mesh.castShadow=mesh.receiveShadow=true;
+      mesh.userData.sharedCourt=true;
+      return mesh;
+    });
+  }).catch(error=>{ console.warn('Using procedural homes',error); return null; });
+  courts.then(models=>{
+    if (!models || !house.parent) return;
+    for (const child of original) {
+      house.remove(child);
+      disposeGroup(child,Object.values(materials));
+    }
+    house.add(models[variant%3].clone());
+  });
+}
+
+export function makeDoorHouse(materials, tent = false, variant = null) {
   const house = new THREE.Group();
   const box = (width, height, depth, x, y, z, material) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material);
@@ -409,7 +438,11 @@ export function makeDoorHouse(materials, tent = false) {
   box(1.32, 0.82, 0.14, 0, 0.41, -0.59, materials.darkAdobe);
   for (const x of [-0.49, 0.49]) box(0.46, 0.82, 0.14, x, 0.41, 0.59, materials.adobe);
   box(0.53, 0.19, 0.16, 0, 0.73, 0.59, materials.wood);
+  const detail = new THREE.Mesh(facadeTemplate.clone(), new THREE.MeshStandardMaterial({vertexColors:true,roughness:.92}));
+  detail.castShadow=detail.receiveShadow=true;
+  house.add(detail);
   box(1.52, 0.12, 1.44, 0, 0.88, 0, materials.roof ?? materials.darkAdobe);
+  if(variant !== null) courtyard(house, materials, variant);
   return house;
 }
 
@@ -429,7 +462,7 @@ export function makeRouteHomes(scene, routes, materials, isClear) {
           const x = point.x + tangent.z * offset;
           const z = point.z - tangent.x * offset;
           if (!bounds(x, z)) continue;
-          const house = makeDoorHouse(materials);
+          const house = makeDoorHouse(materials,false,houses.length);
           house.position.set(x, 0.025, z);
           house.rotation.y = Math.atan2(point.x - x, point.z - z);
           scene.add(house);
