@@ -7,13 +7,13 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/city"]
+    "run_worker_first": ["/api/city", "/api/citizens", "/api/cemetery"]
   },
   "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [{
     "binding": "CITY_DB",
     "database_name": "zo-city",
-    "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+    "database_id": "266682cc-aa5a-41a1-944e-3b4622aa8f19",
     "migrations_dir": "cloudflare/migrations"
   }]
 }

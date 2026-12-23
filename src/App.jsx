@@ -1,19 +1,19 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import CanvasEngine from './components/CanvasEngine';
 import Header from './components/Header';
 import AudioPlayer from './components/AudioPlayer';
-import Modals from './components/Modals';
 import PreloaderRitual from './components/PreloaderRitual';
 import { audioEngine } from './audio/AudioEngine';
 
 import { useCityWorld } from './world/useCityWorld';
 
 export default function App() {
+  const labelAudio = useRef(null);
   const [hasEntered, setHasEntered] = useState(false);
   const { world, offline } = useCityWorld();
   const [isAmbientActive, setIsAmbientActive] = useState(false);
-  const [activeModal, setActiveModal] = useState(null);
-  const [flyTarget, setFlyTarget] = useState(null);
+  const [mapLayer, setMapLayer] = useState(null);
+  const [farmTarget, setFarmTarget] = useState(null);
 
   // Subscribe to audio engine state
   useEffect(() => {
@@ -24,10 +24,15 @@ export default function App() {
   }, []);
 
   // Enter the Citadel Ritual
-  const handleEnter = useCallback(() => {
+  const handleEnter = useCallback((withMusic) => {
     setHasEntered(true);
+    if (!withMusic) return;
     audioEngine.init();
     audioEngine.toggleAmbient(true);
+    if (labelAudio.current) {
+      labelAudio.current.volume = 0.55;
+      labelAudio.current.play().catch(() => {});
+    }
   }, []);
 
   // Ambient sound toggle
@@ -40,14 +45,12 @@ export default function App() {
     audioEngine.modulateAmbient(normX, normY);
   }, []);
 
-  // Open modal window
-  const handleOpenModal = useCallback((modalId) => {
-    setActiveModal(modalId);
-  }, []);
-
-  // Close modal
-  const handleCloseModal = useCallback(() => {
-    setActiveModal(null);
+  const selectMapLayer = useCallback((mode) => {
+    if (mode === 'radio') {
+      document.getElementById('label-track')?.focus();
+      return;
+    }
+    setMapLayer((previous) => previous === mode ? null : mode);
   }, []);
 
   return (
@@ -55,9 +58,11 @@ export default function App() {
       {/* 1. Fullscreen Canvas Engine with Reveal-Only Glyphs & Watermark Crop */}
       <CanvasEngine
         world={world}
-        onHotspotClick={handleOpenModal}
+        mapLayer={mapLayer}
+        onHotspotClick={selectMapLayer}
         onCursorMove={handleCursorMove}
-        flyTarget={flyTarget}
+        flyTarget={farmTarget}
+        onCameraInput={() => setFarmTarget(null)}
       />
 
       {/* 2. Top Minimalist Header */}
@@ -66,21 +71,20 @@ export default function App() {
         offline={offline}
         isAmbientActive={isAmbientActive}
         onToggleAmbient={handleToggleAmbient}
-        onOpenModal={handleOpenModal}
+        onLocateFarm={setFarmTarget}
+        onOpenModal={selectMapLayer}
       />
 
       {/* 3. Bottom Glassmorphism Audio Player with Quiet Text Navigation */}
       <AudioPlayer
-        onOpenModal={handleOpenModal}
-        onHoverNav={setFlyTarget}
+        audioRef={labelAudio}
+        mapLayer={mapLayer}
+        onOpenModal={selectMapLayer}
       />
-
-      {/* 4. Interactive Modals (Citadel, Vault, Nomads, Rituals, Radio, Secret Dubplate) */}
-      <Modals activeModal={activeModal} onClose={handleCloseModal} />
 
       {/* 5. Preloader Ritual Screen */}
       {!hasEntered && (
-        <PreloaderRitual onEnter={handleEnter} isReady={true} />
+        <PreloaderRitual onEnter={handleEnter} />
       )}
     </main>
   );

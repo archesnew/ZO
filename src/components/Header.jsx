@@ -1,6 +1,6 @@
 import React from 'react';
 import BrandLogo from './BrandLogo';
-import { Volume2, VolumeX, Send } from 'lucide-react';
+import { Volume2, VolumeX } from 'lucide-react';
 import CityClock from './CityClock';
 
 export default function Header({
@@ -8,13 +8,14 @@ export default function Header({
   offline,
   isAmbientActive,
   onToggleAmbient,
-  onOpenModal
+  onOpenModal,
+  onLocateFarm
 }) {
   return (
     <header className="fixed top-0 left-0 right-0 z-40 px-3 sm:px-8 py-5 pointer-events-none select-none">
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         {/* Left: Brand Identity floating cleanly over sky */}
-        <div
+        <button type="button"
           onClick={() => onOpenModal('citadel')}
           className="flex items-center gap-2 sm:gap-3.5 pointer-events-auto cursor-pointer group"
         >
@@ -31,23 +32,11 @@ export default function Header({
               Kazan · Silk Road Soundscapes
             </span>
           </div>
-        </div>
+        </button>
 
         {/* Right: Three Minimalist Contour Buttons in Unified Luxury Style */}
         <div className="flex items-center gap-2 sm:gap-3 pointer-events-auto">
-          {/* 1. Contour Submit Demo Button */}
-          <button
-            onClick={() => onOpenModal('citadel')}
-            aria-label="Submit demo"
-            className="group flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#D4AF37]/45 hover:border-[#D4AF37] bg-[#080706]/35 hover:bg-[#D4AF37]/15 backdrop-blur-md transition-all duration-300 cursor-pointer shadow-lg"
-          >
-            <Send className="w-3 h-3 text-[#D4AF37] group-hover:text-[#FFF5C2] transition-colors" />
-            <span className="hidden sm:inline font-cinzel text-[11px] font-semibold tracking-wider text-[#F3E5AB] group-hover:text-[#FFF5C2] transition-colors">
-              SUBMIT DEMO
-            </span>
-          </button>
-
-          <CityClock world={world} offline={offline} />
+          <CityClock world={world} offline={offline} onLocateFarm={onLocateFarm} />
 
           {/* 3. Ambient Atmosphere Sound Toggle */}
           <button

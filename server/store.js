@@ -1,3 +1,4 @@
+import { rememberBurials } from './cemetery.js';
 import { DAY_MS } from '../src/world/calendar.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -8,7 +9,7 @@ export function openCityStore(path = process.env.CITY_STATE_PATH || '.city-data/
   let world;
   try {
     world = JSON.parse(readFileSync(file, 'utf8'));
-    if (![1, 2].includes(world.version) || !Number.isFinite(world.epoch) || !Array.isArray(world.citizens)) {
+    if (![1, 2, 3].includes(world.version) || !Number.isFinite(world.epoch) || !Array.isArray(world.citizens)) {
       throw new Error('Unsupported city save: ' + file);
     }
   } catch (error) {
@@ -19,8 +20,10 @@ export function openCityStore(path = process.env.CITY_STATE_PATH || '.city-data/
   }
 
   function update(now) {
-    if (world.version === 2 && now < world.epoch + (world.day + 1) * DAY_MS) return;
-    const next = advanceWorld(migrateWorld(structuredClone(world)), now);
+    if (world.version === 3 && now < world.epoch + (world.day + 1) * DAY_MS) return;
+    const next=structuredClone(world);
+    rememberBurials(next,next.events);
+    advanceWorld(migrateWorld(next),now);
     const temporaryFile = file + '.' + process.pid + '.tmp';
     writeFileSync(temporaryFile, JSON.stringify(next), { flush: true });
     renameSync(temporaryFile, file);
@@ -40,7 +43,8 @@ export function openCityStore(path = process.env.CITY_STATE_PATH || '.city-data/
   return {
     close() { clearInterval(timer); },
     middleware(req, res, next) {
-      if (req.url.split('?')[0] !== '/api/city') return next();
+      const url=new URL(req.url,'http://localhost');
+      if (!['/api/city','/api/cemetery'].includes(url.pathname)) return next();
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { Allow: 'GET, HEAD' });
         return res.end();
@@ -48,7 +52,11 @@ export function openCityStore(path = process.env.CITY_STATE_PATH || '.city-data/
       const now = Date.now();
       updateSafely(now);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(publicWorld(world, now)));
+      const page=Math.max(0,Number.parseInt(url.searchParams.get('page') ?? '0',10)||0);
+      const state=url.pathname==='/api/cemetery'
+        ? {page,graves:[...(world.cemetery?.graves ?? [])].reverse().slice(page*32,(page+1)*32)}
+        : publicWorld(world,now);
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(state));
     }
   };
 }

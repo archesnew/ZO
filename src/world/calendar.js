@@ -11,7 +11,7 @@ export function calendarAt(epoch, now) {
 }
 
 export function estimateCityTime(snapshot, clock = performance.now()) {
-  return snapshot.now + Math.max(0, clock - snapshot.receivedAt);
+  return Math.min(snapshot.now + Math.max(0, clock - snapshot.receivedAt), snapshot.epoch + (snapshot.day + 1) * DAY_MS - 1);
 }
 
 const months = [
@@ -21,8 +21,9 @@ const months = [
 ];
 
 export function formatCityDate(day) {
-  const year = String(Math.floor(day / DAYS_PER_YEAR)).padStart(4, '0');
-  let date = day % DAYS_PER_YEAR + 1;
+  const yearNumber = Math.floor(day / DAYS_PER_YEAR);
+  const year = (yearNumber<0 ? '−' : '')+String(Math.abs(yearNumber)).padStart(4, '0');
+  let date = ((day % DAYS_PER_YEAR) + DAYS_PER_YEAR) % DAYS_PER_YEAR + 1;
   for (const [month, length] of months) {
     if (date <= length) return `${date} ${month} ${year} года`;
     date -= length;
